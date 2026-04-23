@@ -102,8 +102,8 @@ try:
     from tools.approval import _check_auto_allowlist, _check_auto_denylist
     
     # Test with configured patterns
-    result1 = _check_auto_allowlist("git status", "test")
-    result2 = _check_auto_denylist("rm -rf /", "test")
+    result1 = _check_auto_allowlist("git status")
+    result2 = _check_auto_denylist("rm -rf /")
     
     print(f"   ✓ Auto Allow (git status): {result1}")
     print(f"   ✓ Auto Deny (rm -rf /): {result2}")

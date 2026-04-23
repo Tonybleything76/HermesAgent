@@ -540,7 +540,7 @@ def _get_approval_config() -> dict:
         return {}
 
 
-def _check_auto_allowlist(command: str, description: str) -> bool:
+def _check_auto_allowlist(command: str) -> bool:
     """Check if command matches auto-allow patterns.
     
     Returns True if command should be automatically allowed without prompting.
@@ -562,7 +562,7 @@ def _check_auto_allowlist(command: str, description: str) -> bool:
     return False
 
 
-def _check_auto_denylist(command: str, description: str) -> bool:
+def _check_auto_denylist(command: str) -> bool:
     """Check if command matches auto-deny patterns.
     
     Returns True if command should be automatically denied without prompting.
@@ -817,7 +817,25 @@ def check_all_command_guards(command: str, env_type: str,
     
     session_key = get_current_session_key()
     
-    # Check auto-denylist first (highest priority)
+    # --- Phase 2.1: User-configured auto-deny / auto-allow (highest priority) ---
+    # Run these checks independently of built-in pattern detection so users
+    # can supplement DANGEROUS_PATTERNS with their own rules.
+    # This addresses GitHub issue #5528 — users should be able to deny/allow
+    # commands that the built-in patterns miss (e.g., `git checkout .`).
+    if _check_auto_denylist(command):
+        return {
+            "approved": False,
+            "message": f"BLOCKED: Command matches auto-deny pattern. Do NOT retry.",
+            "auto_denied": True,
+        }
+    
+    if _check_auto_allowlist(command):
+        # Auto-allow but still record session approval for audit
+        if is_dangerous and not is_approved(session_key, pattern_key):
+            approve_session(session_key, pattern_key)
+        return {"approved": True, "message": None, "auto_allowed": True}
+    
+    # --- Phase 2.2: Built-in dangerous patterns + tirith ---
     combined_desc_check = ""
     if is_dangerous:
         combined_desc_check = description
@@ -825,20 +843,6 @@ def check_all_command_guards(command: str, env_type: str,
         findings = tirith_result.get("findings") or []
         tirith_desc = _format_tirith_description(tirith_result)
         combined_desc_check = f"{combined_desc_check}; {tirith_desc}" if combined_desc_check else tirith_desc
-    
-    if combined_desc_check and _check_auto_denylist(command, combined_desc_check):
-        return {
-            "approved": False,
-            "message": f"BLOCKED: Command matches auto-deny pattern. Do NOT retry.",
-            "auto_denied": True,
-        }
-    
-    # Check auto-allowlist (but not if already session-approved)
-    if combined_desc_check and _check_auto_allowlist(command, combined_desc_check):
-        # Auto-allow but still record session approval for audit
-        if is_dangerous and not is_approved(session_key, pattern_key):
-            approve_session(session_key, pattern_key)
-        return {"approved": True, "message": None, "auto_allowed": True}
     
     # Tirith block/warn → approvable warning with rich findings.
     # Previously, tirith "block" was a hard block with no approval prompt.
