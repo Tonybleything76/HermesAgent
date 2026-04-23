@@ -201,6 +201,8 @@ def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "model": job.get("model"),
         "provider": job.get("provider"),
         "base_url": job.get("base_url"),
+        "profile": job.get("profile"),
+        "hermes_home": job.get("hermes_home"),
         "schedule": job.get("schedule_display"),
         "repeat": _repeat_display(job),
         "deliver": job.get("deliver", "local"),
@@ -234,6 +236,8 @@ def cronjob(
     base_url: Optional[str] = None,
     reason: Optional[str] = None,
     script: Optional[str] = None,
+    profile: Optional[str] = None,
+    hermes_home: Optional[str] = None,
     task_id: str = None,
 ) -> str:
     """Unified cron job management tool."""
@@ -271,6 +275,8 @@ def cronjob(
                 provider=_normalize_optional_job_value(provider),
                 base_url=_normalize_optional_job_value(base_url, strip_trailing_slash=True),
                 script=_normalize_optional_job_value(script),
+                profile=_normalize_optional_job_value(profile),
+                hermes_home=_normalize_optional_job_value(hermes_home),
             )
             return json.dumps(
                 {
@@ -360,6 +366,10 @@ def cronjob(
                     if script_error:
                         return tool_error(script_error, success=False)
                 updates["script"] = _normalize_optional_job_value(script) if script else None
+            if profile is not None:
+                updates["profile"] = _normalize_optional_job_value(profile)
+            if hermes_home is not None:
+                updates["hermes_home"] = _normalize_optional_job_value(hermes_home)
             if repeat is not None:
                 # Normalize: treat 0 or negative as None (infinite)
                 normalized_repeat = None if repeat <= 0 else repeat
@@ -459,6 +469,14 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
                 "type": "string",
                 "description": f"Optional path to a Python script that runs before each cron job execution. Its stdout is injected into the prompt as context. Use for data collection and change detection. Relative paths resolve under {display_hermes_home()}/scripts/. On update, pass empty string to clear."
             },
+            "profile": {
+                "type": "string",
+                "description": "Optional Hermes profile name to bind the cron job to. Example: 'secure-voice'."
+            },
+            "hermes_home": {
+                "type": "string",
+                "description": "Optional explicit Hermes home path for the cron job. Overrides profile when provided."
+            }
         },
         "required": ["action"]
     }
@@ -503,6 +521,8 @@ registry.register(
         base_url=args.get("base_url"),
         reason=args.get("reason"),
         script=args.get("script"),
+        profile=args.get("profile"),
+        hermes_home=args.get("hermes_home"),
         task_id=kw.get("task_id"),
     ))(),
     check_fn=check_cronjob_requirements,
