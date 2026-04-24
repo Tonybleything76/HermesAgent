@@ -128,22 +128,31 @@ def test_hermes_constants_module_loads_and_behaves() -> None:
     }
 
 
-def test_google_workspace_setup_script_compiles() -> None:
-    """``py_compile`` proves the script is syntactically valid.  Combined
-    with the AST check above, this is the strongest proof we can give under
-    a Python 3.11 test runner that the #14688 crash is gone.
+@pytest.mark.parametrize("path", _PY39_COMPAT_FILES, ids=lambda p: p.name)
+def test_file_parses_as_python_3_9(path: Path) -> None:
+    """Each guarded file must parse under Python 3.9 grammar.
 
-    A real Python 3.9 regression run would fail at *import* (TypeError on
-    PEP 604 union), which py_compile does NOT catch — the syntax itself is
-    valid in 3.9, it's the runtime evaluation that fails.  The AST check
-    confirms the deferral pragma is in place; this confirms the file hasn't
-    grown OTHER Python 3.10+ syntax (e.g. match/case) that the pragma
-    doesn't help with.
+    ``ast.parse(..., feature_version=(3, 9))`` tells the Python parser to
+    reject syntax introduced after 3.9 — match/case, ``except*``, PEP 695
+    type params, etc.  Without this, using ``py_compile`` under the CI
+    interpreter (3.11) would pass even for files that crash on a macOS
+    system ``python3`` (still 3.9) — which is exactly the class of bug
+    #14688 reported.
+
+    Note: PEP 604 ``X | None`` in an annotation is *valid 3.9 grammar* —
+    the crash is at runtime when the annotation is evaluated.  So this
+    check is intentionally paired with ``test_file_has_future_annotations_import``:
+    the parser guards against Py3.10+ syntax that the pragma can't save,
+    the AST import-check guards against the pragma being removed.
+
+    Credit: @Copilot flagged on #15158 that the prior ``py_compile``-only
+    version gave a false sense of 3.9 safety.
     """
-    import py_compile
-
-    for path in _PY39_COMPAT_FILES:
-        try:
-            py_compile.compile(str(path), doraise=True)
-        except py_compile.PyCompileError as e:
-            pytest.fail(f"{path.relative_to(REPO_ROOT)} failed to compile: {e}")
+    source = path.read_text()
+    try:
+        ast.parse(source, filename=str(path), feature_version=(3, 9))
+    except SyntaxError as e:
+        pytest.fail(
+            f"{path.relative_to(REPO_ROOT)} is not valid Python 3.9 syntax "
+            f"(would crash on macOS /usr/bin/python3): {e}"
+        )
