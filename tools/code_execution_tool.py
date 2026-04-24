@@ -480,13 +480,16 @@ def _get_or_create_env(task_id: str):
         cwd = overrides.get("cwd") or config["cwd"]
 
         container_config = None
-        if env_type in ("docker", "singularity", "modal", "daytona"):
+        if env_type in ("docker", "singularity", "modal", "daytona", "nsjail"):
             container_config = {
                 "container_cpu": config.get("container_cpu", 1),
                 "container_memory": config.get("container_memory", 5120),
                 "container_disk": config.get("container_disk", 51200),
                 "container_persistent": config.get("container_persistent", True),
                 "docker_volumes": config.get("docker_volumes", []),
+                "nsjail_config": config.get("nsjail_config", ""),
+                "nsjail_allow_net": config.get("nsjail_allow_net", False),
+                "nsjail_forward_env": config.get("nsjail_forward_env", []),
             }
 
         ssh_config = None
