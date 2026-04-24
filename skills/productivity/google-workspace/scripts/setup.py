@@ -20,6 +20,13 @@ Agent workflow:
   5. User pastes the code. Agent runs --auth-code CODE.
   6. Run --check to verify. Done.
 """
+# ``from __future__ import annotations`` (PEP 563) defers annotation
+# evaluation so PEP 604 unions (``X | None``) in this file — and in
+# ``hermes_constants`` which this imports at module load — don't crash on
+# Python 3.9.  macOS ships ``/usr/bin/python3`` = 3.9 by default, and the
+# agent's terminal tool routinely calls this script via plain ``python3``
+# rather than the Hermes venv interpreter (#14688).
+from __future__ import annotations
 
 import argparse
 import json
