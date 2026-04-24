@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@bonesgit/session-desktop-library": "^0.1.14"
+    "@bonesgit/session-desktop-library": "^0.1.16"
   },
   "overrides": {
     "cmake-js": "^8.0.0"
