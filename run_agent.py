@@ -8049,8 +8049,9 @@ class AIAgent:
                 )
 
             if aux_error is not None:
+                # Keep recovered flush failures internal: the fallback path
+                # succeeded, so surfacing this in the user chat is just noise.
                 logger.warning("Auxiliary memory flush failed; used fallback path: %s", aux_error)
-                self._emit_auxiliary_failure("memory flush", aux_error)
 
             def _openai_tool_calls(resp):
                 if resp is not None and hasattr(resp, "choices") and resp.choices:

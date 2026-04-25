@@ -188,11 +188,11 @@ class TestFlushMemoriesUsesAuxiliaryClient:
 
         agent.client.chat.completions.create.assert_called_once()
 
-    def test_auxiliary_provider_failure_surfaces_warning_and_falls_back(self, monkeypatch):
-        """Provider/API failures from auxiliary flush must be visible.
+    def test_auxiliary_provider_failure_stays_internal_and_falls_back(self, monkeypatch):
+        """Provider/API failures from auxiliary flush should not leak to users.
 
-        Exhausted keys and rate limits are not always RuntimeError. They used
-        to fall into the broad outer handler and disappear into debug logs.
+        If fallback succeeds, keep the warning internal and continue with the
+        primary flush path.
         """
         agent = _make_agent(monkeypatch, api_mode="chat_completions", provider="openrouter")
         agent.client = MagicMock()
@@ -201,7 +201,8 @@ class TestFlushMemoriesUsesAuxiliaryClient:
         agent.status_callback = lambda kind, text=None: events.append((kind, text))
 
         with patch("agent.auxiliary_client.call_llm", side_effect=Exception("opencode-go key exhausted")), \
-             patch("tools.memory_tool.memory_tool", return_value="Saved."):
+             patch("tools.memory_tool.memory_tool", return_value="Saved."), \
+             patch.object(run_agent.logger, "warning") as mock_warning:
             messages = [
                 {"role": "user", "content": "Hello"},
                 {"role": "assistant", "content": "Hi there"},
@@ -210,7 +211,12 @@ class TestFlushMemoriesUsesAuxiliaryClient:
             agent.flush_memories(messages)
 
         agent.client.chat.completions.create.assert_called_once()
-        assert any(kind == "warn" and "Auxiliary memory flush failed" in text for kind, text in events)
+        assert not any(kind == "warn" and "Auxiliary memory flush failed" in (text or "") for kind, text in events)
+        assert mock_warning.called
+        assert any(
+            call.args and call.args[0] == "Auxiliary memory flush failed; used fallback path: %s"
+            for call in mock_warning.call_args_list
+        )
 
     def test_flush_executes_memory_tool_calls(self, monkeypatch):
         """Verify that memory tool calls from the flush response actually get executed."""
