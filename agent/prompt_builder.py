@@ -386,7 +386,10 @@ PLATFORM_HINTS = {
         "You can send media files natively: include MEDIA:/absolute/path/to/file "
         "in your response. Images (.jpg, .png, .webp) are sent as inline photos, "
         "audio (.ogg, .mp3) as voice/audio messages, video (.mp4) inline, "
-        "and other files as downloadable attachments."
+        "and other files as downloadable attachments. "
+        "When the Matrix-specific toolset is available, you can manage Matrix rooms and events "
+        "using tools such as matrix_send_reaction, matrix_redact_message, matrix_create_room, "
+        "matrix_invite_user, matrix_fetch_history, and matrix_set_presence."
     ),
     "feishu": (
         "You are in a Feishu (Lark) workspace communicating with your user. "
