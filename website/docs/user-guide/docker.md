@@ -206,7 +206,7 @@ The official image is based on `debian:13.4` and includes:
 - Node.js + npm (for browser automation and WhatsApp bridge)
 - Playwright with Chromium (`npx playwright install --with-deps chromium`)
 - ripgrep and ffmpeg as system utilities
-- The WhatsApp bridge (`scripts/whatsapp-bridge/`)
+- The WhatsApp bridge (`gateway/whatsapp_bridge/`)
 
 The entrypoint script (`docker/entrypoint.sh`) bootstraps the data volume on first run:
 - Creates the directory structure (`sessions/`, `memories/`, `skills/`, etc.)
