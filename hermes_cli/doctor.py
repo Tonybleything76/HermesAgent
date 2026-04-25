@@ -297,10 +297,20 @@ def run_doctor(args):
                 pass
             try:
                 from hermes_cli.config import get_compatible_custom_providers as _compatible_custom_providers
-                from hermes_cli.providers import resolve_provider_full as _resolve_provider_full
+                from hermes_cli.providers import (
+                    resolve_provider_full as _resolve_provider_full,
+                    normalize_provider as _normalize_provider,
+                    ALIASES as _PROVIDER_ALIASES,
+                )
+                # ALIASES values include virtual canonicals like "local" and
+                # "lmstudio" that aren't in PROVIDER_REGISTRY but are valid
+                # configuration values (the config docstring documents
+                # `provider: "lmstudio"` as the LM Studio example).
+                known_providers |= set(_PROVIDER_ALIASES.values())
             except Exception:
                 _compatible_custom_providers = None
                 _resolve_provider_full = None
+                _normalize_provider = None
 
             custom_providers = []
             if _compatible_custom_providers is not None:
@@ -322,7 +332,16 @@ def run_doctor(args):
             canonical_provider = provider
             if provider and _resolve_provider_full is not None and provider != "auto":
                 provider_def = _resolve_provider_full(provider, user_providers, custom_providers)
-                canonical_provider = provider_def.id if provider_def is not None else None
+                if provider_def is not None:
+                    canonical_provider = provider_def.id
+                elif _normalize_provider is not None:
+                    # Honor alias map even when resolve_provider_full returns
+                    # None for virtual canonicals (e.g. "ollama" → "custom",
+                    # "vllm" → "local"). Without this fallback, providers.py's
+                    # ALIASES table is shadowed by doctor's stricter check.
+                    canonical_provider = _normalize_provider(provider)
+                else:
+                    canonical_provider = None
 
             if provider and provider != "auto":
                 if canonical_provider is None or (known_providers and canonical_provider not in known_providers):
