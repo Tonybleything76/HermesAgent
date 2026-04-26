@@ -308,6 +308,133 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
     assert "model.provider 'volcengine-plan' is not a recognised provider" not in out
 
 
+@pytest.mark.parametrize(
+    "provider_name,base_url",
+    [
+        # Triggers of the original bug: PROVIDER_REGISTRY id != providers.py
+        # canonical id (after ALIASES rewrite). Each used to be flagged as
+        # unknown despite appearing in doctor's own "Valid providers" list.
+        ("opencode-zen", "https://opencode.ai/zen/v1"),
+        ("ai-gateway", "https://ai-gateway.vercel.sh/v1"),
+        ("copilot", ""),
+        ("kilocode", "https://kilocode.ai/api/openrouter"),
+        ("kimi-coding", "https://api.moonshot.ai/v1"),
+        ("kimi-coding-cn", "https://api.moonshot.cn/v1"),
+        # bedrock: PROVIDER_REGISTRY entry with no providers.py overlay,
+        # so resolve_provider_full returns None. The same fix accepts it.
+        ("bedrock", ""),
+    ],
+)
+def test_run_doctor_does_not_falsely_reject_registered_provider(
+    monkeypatch, tmp_path, provider_name, base_url
+):
+    home = tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    config_lines = [
+        "model:",
+        f"  provider: {provider_name}",
+        "  default: dummy-model",
+    ]
+    if base_url:
+        config_lines.append(f"  base_url: {base_url}")
+    (home / "config.yaml").write_text("\n".join(config_lines) + "\n", encoding="utf-8")
+
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
+    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+    (tmp_path / "project").mkdir(exist_ok=True)
+
+    fake_model_tools = types.SimpleNamespace(
+        check_tool_availability=lambda *a, **kw: ([], []),
+        TOOLSET_REQUIREMENTS={},
+    )
+    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+
+    try:
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+    except Exception:
+        pass
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+
+    out = buf.getvalue()
+    assert f"model.provider '{provider_name}' is not a recognised provider" not in out
+    assert f"model.provider '{provider_name}' is unknown" not in out
+
+
+def test_run_doctor_validator_invariant_holds_for_every_known_provider():
+    # Acceptance invariant: every name printed in doctor's "Valid providers"
+    # list must also pass doctor's "is it valid" check. The two used to be
+    # built from registries (PROVIDER_REGISTRY vs HERMES_OVERLAYS) that
+    # disagreed on canonical ids, producing self-contradicting errors.
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.providers import (
+        HERMES_OVERLAYS,
+        normalize_provider,
+        resolve_provider_full,
+    )
+
+    known_providers = set(PROVIDER_REGISTRY.keys()) | {"openrouter", "custom", "auto"}
+    acceptable_ids = known_providers | set(HERMES_OVERLAYS.keys())
+
+    failed = []
+    for name in sorted(known_providers):
+        if name in ("auto", "custom", "openrouter"):
+            continue
+        pdef = resolve_provider_full(name, None, [])
+        canonical_id = pdef.id if pdef is not None else None
+        candidates = {name, normalize_provider(name)}
+        if canonical_id:
+            candidates.add(canonical_id)
+        if not (candidates & acceptable_ids):
+            failed.append((name, sorted(candidates)))
+
+    assert not failed, (
+        "Provider names printed as valid by doctor that fail its own validator: "
+        f"{failed}"
+    )
+
+
+def test_run_doctor_still_flags_unknown_provider(monkeypatch, tmp_path):
+    home = tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "model:\n"
+        "  provider: completely-made-up\n"
+        "  default: foo\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
+    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+    (tmp_path / "project").mkdir(exist_ok=True)
+
+    fake_model_tools = types.SimpleNamespace(
+        check_tool_availability=lambda *a, **kw: ([], []),
+        TOOLSET_REQUIREMENTS={},
+    )
+    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+
+    try:
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status", lambda: {})
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {})
+    except Exception:
+        pass
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+
+    out = buf.getvalue()
+    assert "model.provider 'completely-made-up' is not a recognised provider" in out
+
+
 def test_run_doctor_accepts_bare_custom_provider(monkeypatch, tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir(parents=True, exist_ok=True)
