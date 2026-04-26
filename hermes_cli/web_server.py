@@ -65,6 +65,10 @@ _log = logging.getLogger(__name__)
 
 app = FastAPI(title="Hermes Agent", version=__version__)
 
+from hermes_cli.kanban import include_kanban_routes
+
+include_kanban_routes(app)
+
 # ---------------------------------------------------------------------------
 # Session token for protecting sensitive endpoints (reveal).
 # Generated fresh on every server start — dies when the process exits.
@@ -338,6 +342,7 @@ _CATEGORY_MERGE: Dict[str, str] = {
     "human_delay": "display",
     "dashboard": "display",
     "code_execution": "agent",
+    "prompt_caching": "compression",
 }
 
 # Display order for tabs — unlisted categories sort alphabetically after these.
