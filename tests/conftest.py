@@ -1,4 +1,4 @@
-"""Shared fixtures for the hermes-agent test suite.
+﻿"""Shared fixtures for the hermes-agent test suite.
 
 Hermetic-test invariants enforced here (see AGENTS.md for rationale):
 
@@ -7,11 +7,11 @@ Hermetic-test invariants enforced here (see AGENTS.md for rationale):
    are unset before every test. Local developer keys cannot leak in.
 2. **Isolated HERMES_HOME.** HERMES_HOME points to a per-test tempdir so
    code reading ``~/.hermes/*`` via ``get_hermes_home()`` can't see the
-   real one. (We do NOT also redirect HOME — that broke subprocesses in
+   real one. (We do NOT also redirect HOME ÔÇö that broke subprocesses in
    CI. Code using ``Path.home() / ".hermes"`` instead of the canonical
    ``get_hermes_home()`` is a bug to fix at the callsite.)
 3. **Deterministic runtime.** TZ=UTC, LANG=C.UTF-8, PYTHONHASHSEED=0.
-4. **No HERMES_SESSION_* inheritance** — the agent's current gateway
+4. **No HERMES_SESSION_* inheritance** ÔÇö the agent's current gateway
    session must not leak into tests.
 
 These invariants make the local test run match CI closely. Gaps that
@@ -36,7 +36,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-# ── Credential env-var filter ──────────────────────────────────────────────
+# ÔöÇÔöÇ Credential env-var filter ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 #
 # Any env var in the current process matching ONE of these patterns is
 # unset for every test. Developers' local keys cannot leak into assertions
@@ -158,7 +158,7 @@ def _looks_like_credential(name: str) -> bool:
 
 
 # HERMES_* vars that change test behavior by being set. Unset all of these
-# unconditionally — individual tests that need them set do so explicitly.
+# unconditionally ÔÇö individual tests that need them set do so explicitly.
 _HERMES_BEHAVIORAL_VARS = frozenset({
     "HERMES_YOLO_MODE",
     "HERMES_INTERACTIVE",
@@ -186,7 +186,7 @@ _HERMES_BEHAVIORAL_VARS = frozenset({
     "HERMES_HOME_MODE",
     "BROWSER_CDP_URL",
     "CAMOFOX_URL",
-    # Platform allowlists — not credentials, but if set from any source
+    # Platform allowlists ÔÇö not credentials, but if set from any source
     # (user shell, earlier leaky test, CI env), they change gateway auth
     # behavior and flake button-authorization tests.
     "TELEGRAM_ALLOWED_USERS",
@@ -260,13 +260,13 @@ def _hermetic_environment(tmp_path, monkeypatch):
     #     calling has_aws_credentials() / resolve_aws_auth_env_var()
     #     (e.g. provider auto-detect, status command, cron run_job) burns
     #     ~2s waiting for the metadata service at 169.254.169.254 to time
-    #     out. Tests don't run on EC2 — IMDS is always unreachable here.
+    #     out. Tests don't run on EC2 ÔÇö IMDS is always unreachable here.
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("AWS_METADATA_SERVICE_TIMEOUT", "1")
     monkeypatch.setenv("AWS_METADATA_SERVICE_NUM_ATTEMPTS", "1")
 
     # 5. Reset plugin singleton so tests don't leak plugins from
-    #    ~/.hermes/plugins/ (which, per step 3, is now empty — but the
+    #    ~/.hermes/plugins/ (which, per step 3, is now empty ÔÇö but the
     #    singleton might still be cached from a previous test).
     try:
         import hermes_cli.plugins as _plugins_mod
@@ -275,7 +275,7 @@ def _hermetic_environment(tmp_path, monkeypatch):
         pass
 
 
-# Backward-compat alias — old tests reference this fixture name. Keep it
+# Backward-compat alias ÔÇö old tests reference this fixture name. Keep it
 # as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
 def _isolate_hermes_home(_hermetic_environment):
@@ -283,7 +283,7 @@ def _isolate_hermes_home(_hermetic_environment):
     return None
 
 
-# ── Module-level state reset ───────────────────────────────────────────────
+# ÔöÇÔöÇ Module-level state reset ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 #
 # Python modules are singletons per process, and pytest-xdist workers are
 # long-lived. Module-level dicts/sets (tool registries, approval state,
@@ -291,7 +291,7 @@ def _isolate_hermes_home(_hermetic_environment):
 # causing tests that pass alone to fail when run with siblings.
 #
 # Each entry in this fixture clears state that belongs to a specific module.
-# New state buckets go here too — this is the single gate that prevents
+# New state buckets go here too ÔÇö this is the single gate that prevents
 # "works alone, flakes in CI" bugs from state leakage.
 #
 # The skill `test-suite-cascade-diagnosis` documents the concrete patterns
@@ -305,9 +305,9 @@ def _reset_module_state():
 
     Keeps state from leaking across tests on the same xdist worker. Modules
     that don't exist yet (test collection before production import) are
-    skipped silently — production import later creates fresh empty state.
+    skipped silently ÔÇö production import later creates fresh empty state.
     """
-    # --- tools.approval — the single biggest source of cross-test pollution ---
+    # --- tools.approval ÔÇö the single biggest source of cross-test pollution ---
     try:
         from tools import approval as _approval_mod
         _approval_mod._session_approved.clear()
@@ -323,7 +323,7 @@ def _reset_module_state():
     except Exception:
         pass
 
-    # --- tools.interrupt — per-thread interrupt flag set ---
+    # --- tools.interrupt ÔÇö per-thread interrupt flag set ---
     try:
         from tools import interrupt as _interrupt_mod
         with _interrupt_mod._lock:
@@ -331,7 +331,7 @@ def _reset_module_state():
     except Exception:
         pass
 
-    # --- gateway.session_context — 9 ContextVars that represent
+    # --- gateway.session_context ÔÇö 9 ContextVars that represent
     #     the active gateway session. If set in one test and not reset,
     #     the next test's get_session_env() reads stale values.
     try:
@@ -352,7 +352,7 @@ def _reset_module_state():
     except Exception:
         pass
 
-    # --- tools.env_passthrough — ContextVar<set[str]> with no default ---
+    # --- tools.env_passthrough ÔÇö ContextVar<set[str]> with no default ---
     # LookupError is normal if the test never set it. Setting it to an
     # empty set unconditionally normalizes the starting state.
     try:
@@ -361,14 +361,14 @@ def _reset_module_state():
     except Exception:
         pass
 
-    # --- tools.credential_files — ContextVar<dict> ---
+    # --- tools.credential_files ÔÇö ContextVar<dict> ---
     try:
         from tools import credential_files as _credf_mod
         _credf_mod._registered_files_var.set({})
     except Exception:
         pass
 
-    # --- tools.file_tools — per-task read history + file-ops cache ---
+    # --- tools.file_tools ÔÇö per-task read history + file-ops cache ---
     # _read_tracker accumulates per-task_id read history for loop detection,
     # capped by _READ_HISTORY_CAP. If entries from a prior test persist, the
     # cap is hit faster than expected and capacity-related tests flake.
@@ -408,7 +408,7 @@ def mock_config():
     }
 
 
-# ── Global test timeout ─────────────────────────────────────────────────────
+# ÔöÇÔöÇ Global test timeout ÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇÔöÇ
 # Kill any individual test that takes longer than 30 seconds.
 # Prevents hanging tests (subprocess spawns, blocking I/O) from stalling the
 # entire test suite.
