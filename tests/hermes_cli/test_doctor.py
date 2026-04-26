@@ -323,6 +323,14 @@ def test_run_doctor_accepts_named_provider_from_providers_section(monkeypatch, t
         # bedrock: PROVIDER_REGISTRY entry with no providers.py overlay,
         # so resolve_provider_full returns None. The same fix accepts it.
         ("bedrock", ""),
+        # Local-server aliases: ALIASES targets ('lmstudio', 'local') that
+        # don't appear in either registry. Documented in cli-config.yaml
+        # as user-facing values; runtime accepts them; doctor used to
+        # reject them.
+        ("ollama", "http://localhost:11434/v1"),
+        ("lmstudio", "http://localhost:1234/v1"),
+        ("vllm", "http://localhost:8000/v1"),
+        ("llamacpp", "http://localhost:8080/v1"),
     ],
 )
 def test_run_doctor_does_not_falsely_reject_registered_provider(
