@@ -12,6 +12,7 @@ import contextvars
 import logging
 import os
 import re
+import select
 import sys
 import threading
 import time
@@ -550,24 +551,28 @@ def prompt_dangerous_approval(command: str, description: str,
             print()
             sys.stdout.flush()
 
-            result = {"choice": ""}
+            prompt = "      Choice [o/s/a/D]: " if allow_permanent else "      Choice [o/s/D]: "
+            sys.stdout.write(prompt)
+            sys.stdout.flush()
 
-            def get_input():
-                try:
-                    prompt = "      Choice [o/s/a/D]: " if allow_permanent else "      Choice [o/s/D]: "
-                    result["choice"] = input(prompt).strip().lower()
-                except (EOFError, OSError):
-                    result["choice"] = ""
+            try:
+                stdin_fileno = sys.stdin.fileno()
+            except (AttributeError, OSError, ValueError):
+                stdin_fileno = None
 
-            thread = threading.Thread(target=get_input, daemon=True)
-            thread.start()
-            thread.join(timeout=timeout_seconds)
-
-            if thread.is_alive():
+            if stdin_fileno is None:
                 print("\n      ⏱ Timeout - denying command")
                 return "deny"
 
-            choice = result["choice"]
+            ready, _, _ = select.select([stdin_fileno], [], [], timeout_seconds)
+            if not ready:
+                print("\n      ⏱ Timeout - denying command")
+                return "deny"
+
+            try:
+                choice = sys.stdin.readline().strip().lower()
+            except (EOFError, OSError):
+                choice = ""
             if choice in ('o', 'once'):
                 print("      ✓ Allowed once")
                 return "once"
