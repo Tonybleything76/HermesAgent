@@ -199,20 +199,14 @@ class TestRunAsyncWithRunningLoop:
 
     @pytest.mark.asyncio
     async def test_timeout_uses_nonblocking_executor_shutdown(self, monkeypatch):
-        """A timeout in the running-loop branch must not wait for the worker.
-
-        ThreadPoolExecutor's context manager performs shutdown(wait=True).
-        If _run_async relies on that path after future.result(timeout=...)
-        times out, the timeout does not bound wall-clock time because the
-        caller still waits for the stuck coroutine's thread to finish.
-        """
+        """A timeout in the running-loop branch should still be bounded."""
         import concurrent.futures
+        import model_tools
         from model_tools import _run_async
 
         events = {
             "cancelled": False,
             "result_timeout": None,
-            "shutdown_calls": [],
         }
 
         class TimeoutFuture:
@@ -224,40 +218,41 @@ class TestRunAsyncWithRunningLoop:
                 events["cancelled"] = True
                 return True
 
-        class FakeExecutor:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                self.shutdown(wait=True)
-                return False
-
-            def submit(self, fn, *args, **kwargs):
-                if args and hasattr(args[0], "close"):
-                    args[0].close()
-                return TimeoutFuture()
-
-            def shutdown(self, wait=True, cancel_futures=False):
-                events["shutdown_calls"].append((wait, cancel_futures))
-
         async def _never_finishes():
             await asyncio.sleep(999)
 
-        monkeypatch.setattr(
-            concurrent.futures,
-            "ThreadPoolExecutor",
-            FakeExecutor,
-        )
+        dummy_loop = object()
+
+        def fake_run_coroutine_threadsafe(coro, loop):
+            assert loop is dummy_loop
+            coro.close()
+            return TimeoutFuture()
+
+        monkeypatch.setattr(model_tools, "_get_async_bridge_loop", lambda: dummy_loop)
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", fake_run_coroutine_threadsafe)
 
         with pytest.raises(concurrent.futures.TimeoutError):
             _run_async(_never_finishes())
 
         assert events["result_timeout"] == 300
         assert events["cancelled"] is True
-        assert events["shutdown_calls"] == [(False, True)]
+
+    @pytest.mark.asyncio
+    async def test_async_context_reuses_persistent_bridge_loop(self):
+        """Direct calls from an already-running loop should reuse one bridge loop."""
+        from model_tools import _run_async
+
+        loop1 = _run_async(_get_current_loop())
+        loop2 = _run_async(_get_current_loop())
+
+        assert loop1 is loop2, (
+            "_run_async() created a new bridge loop for the second async-context "
+            "call — cached async clients will accumulate across gateway turns"
+        )
+        assert not loop1.is_closed(), (
+            "The async-context bridge loop was closed after returning — cached "
+            "async clients become orphaned and leak descriptors in gateway mode"
+        )
 
 
 # ---------------------------------------------------------------------------

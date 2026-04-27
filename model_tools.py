@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 _tool_loop = None          # persistent loop for the main (CLI) thread
 _tool_loop_lock = threading.Lock()
 _worker_thread_local = threading.local()  # per-worker-thread persistent loops
+_async_bridge_loop = None
+_async_bridge_thread = None
+_async_bridge_lock = threading.Lock()
 
 
 def _get_tool_loop():
@@ -79,13 +82,54 @@ def _get_worker_loop():
     return loop
 
 
+def _run_bridge_loop(loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
+    """Run the async-context bridge loop forever on its dedicated thread."""
+    asyncio.set_event_loop(loop)
+    ready.set()
+    loop.run_forever()
+
+
+def _get_async_bridge_loop():
+    """Return a persistent loop for callers already inside a running loop.
+
+    Gateway mode hits ``_run_async()`` from inside an active asyncio loop.
+    Spawning ``asyncio.run()`` in a throwaway worker thread per call creates a
+    fresh loop every time, which strands cached AsyncOpenAI/httpx clients on
+    dead loops and leaks descriptors over a long-lived gateway process.
+
+    Instead, reuse one dedicated background loop and submit coroutines to it via
+    ``asyncio.run_coroutine_threadsafe()``. This keeps async clients bound to a
+    stable loop and prevents per-call loop churn.
+    """
+    global _async_bridge_loop, _async_bridge_thread
+
+    with _async_bridge_lock:
+        loop = _async_bridge_loop
+        thread = _async_bridge_thread
+        if loop is not None and not loop.is_closed() and thread is not None and thread.is_alive():
+            return loop
+
+        loop = asyncio.new_event_loop()
+        ready = threading.Event()
+        thread = threading.Thread(
+            target=_run_bridge_loop,
+            args=(loop, ready),
+            daemon=True,
+            name="model-tools-async-bridge",
+        )
+        thread.start()
+        ready.wait(timeout=5)
+        _async_bridge_loop = loop
+        _async_bridge_thread = thread
+        return loop
+
+
 def _run_async(coro):
     """Run an async coroutine from a sync context.
 
     If the current thread already has a running event loop (e.g., inside
-    the gateway's async stack or Atropos's event loop), we spin up a
-    disposable thread so asyncio.run() can create its own loop without
-    conflicting.
+    the gateway's async stack or Atropos's event loop), we submit the work
+    to a dedicated long-lived background loop.
 
     For the common CLI path (no running loop), we use a persistent event
     loop so that cached async clients (httpx / AsyncOpenAI) remain bound
@@ -107,17 +151,13 @@ def _run_async(coro):
         loop = None
 
     if loop and loop.is_running():
-        # Inside an async context (gateway, RL env) — run in a fresh thread.
-        import concurrent.futures
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = pool.submit(asyncio.run, coro)
+        bridge_loop = _get_async_bridge_loop()
+        future = asyncio.run_coroutine_threadsafe(coro, bridge_loop)
         try:
             return future.result(timeout=300)
-        except concurrent.futures.TimeoutError:
+        except TimeoutError:
             future.cancel()
             raise
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
 
     # If we're on a worker thread (e.g., parallel tool execution in
     # delegate_task), use a per-thread persistent loop.  This avoids
