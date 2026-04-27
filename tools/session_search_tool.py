@@ -79,7 +79,7 @@ def _format_conversation(messages: List[Dict[str, Any]]) -> str:
     parts = []
     for msg in messages:
         role = msg.get("role", "unknown").upper()
-        content = msg.get("content") or ""
+        content = _format_content_for_summary(msg.get("content"))
         tool_name = msg.get("tool_name")
 
         if role == "TOOL" and tool_name:
@@ -106,6 +106,55 @@ def _format_conversation(messages: List[Dict[str, Any]]) -> str:
             parts.append(f"[{role}]: {content}")
 
     return "\n\n".join(parts)
+
+
+def _format_content_for_summary(content: Any) -> str:
+    """Render structured message content without exposing inline payloads."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            text = _format_content_part_for_summary(part)
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return _format_content_part_for_summary(content) or json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _format_content_part_for_summary(part: Any) -> str:
+    if isinstance(part, str):
+        return part
+    if not isinstance(part, dict):
+        return str(part) if part is not None else ""
+
+    ptype = str(part.get("type") or "").strip().lower()
+    if ptype in {"text", "input_text", "output_text"}:
+        return str(part.get("text") or "")
+
+    if ptype in {"image_url", "input_image"}:
+        image_ref = part.get("image_url") or part.get("url") or part.get("image")
+        if isinstance(image_ref, dict):
+            image_ref = image_ref.get("url") or image_ref.get("uri") or ""
+        image_url = str(image_ref or "").strip()
+        if image_url.lower().startswith("data:"):
+            return "[image attachment]"
+        return f"[image: {image_url}]" if image_url else "[image attachment]"
+
+    if ptype in {"input_audio", "audio"}:
+        return "[audio attachment]"
+
+    if ptype in {"file", "input_file"}:
+        return "[file attachment]"
+
+    fallback = part.get("text") or part.get("content")
+    if isinstance(fallback, (list, dict)):
+        return _format_content_for_summary(fallback)
+    return str(fallback) if fallback is not None else ""
 
 
 def _truncate_around_matches(

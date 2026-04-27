@@ -31,7 +31,116 @@ T = TypeVar("T")
 
 DEFAULT_DB_PATH = get_hermes_home() / "state.db"
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
+
+STRUCTURED_CONTENT_FORMAT = "json"
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _sanitize_storage_text(text: str) -> str:
+    """Replace invalid UTF-8 surrogate code points before SQLite binding."""
+    if _SURROGATE_RE.search(text):
+        return _SURROGATE_RE.sub("\ufffd", text)
+    return text
+
+
+def _sanitize_content_for_storage(content: Any) -> Any:
+    if isinstance(content, str):
+        return _sanitize_storage_text(content)
+    if isinstance(content, list):
+        return [_sanitize_content_for_storage(item) for item in content]
+    if isinstance(content, dict):
+        return {
+            (
+                _sanitize_storage_text(key)
+                if isinstance(key, str)
+                else key
+            ): _sanitize_content_for_storage(value)
+            for key, value in content.items()
+        }
+    return content
+
+
+def _message_content_text(content: Any) -> str:
+    """Render structured content as text safe for previews and FTS indexing."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return _sanitize_storage_text(content)
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            text = _message_content_part_text(part)
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return _message_content_part_text(content) or json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _message_content_part_text(part: Any) -> str:
+    if isinstance(part, str):
+        return _sanitize_storage_text(part)
+    if not isinstance(part, dict):
+        return str(part) if part is not None else ""
+
+    ptype = str(part.get("type") or "").strip().lower()
+    if ptype in {"text", "input_text", "output_text"}:
+        return str(part.get("text") or "")
+
+    if ptype in {"image_url", "input_image"}:
+        image_ref = part.get("image_url") or part.get("url") or part.get("image")
+        if isinstance(image_ref, dict):
+            image_ref = image_ref.get("url") or image_ref.get("uri") or ""
+        image_url = _sanitize_storage_text(str(image_ref or "").strip())
+        if image_url.lower().startswith("data:"):
+            return "[image attachment]"
+        return f"[image: {image_url}]" if image_url else "[image attachment]"
+
+    if ptype in {"input_audio", "audio"}:
+        return "[audio attachment]"
+
+    fallback = part.get("text") or part.get("content")
+    return _sanitize_storage_text(str(fallback)) if fallback is not None else ""
+
+
+def _serialize_message_content(content: Any) -> tuple[Any, Optional[str], Optional[str]]:
+    """Convert message content into indexed text plus optional replay payload."""
+    content = _sanitize_content_for_storage(content)
+    if isinstance(content, (list, dict)):
+        return (
+            _message_content_text(content),
+            STRUCTURED_CONTENT_FORMAT,
+            json.dumps(content, ensure_ascii=False),
+        )
+    return content, None, None
+
+
+def _deserialize_message_content(
+    content: Any,
+    content_format: Optional[str] = None,
+    content_payload: Optional[str] = None,
+) -> Any:
+    """Restore content only when Hermes marked it as structured JSON."""
+    if content_format != STRUCTURED_CONTENT_FORMAT or not isinstance(content, str):
+        return content
+    try:
+        return json.loads(content_payload if content_payload is not None else content)
+    except (json.JSONDecodeError, TypeError):
+        return content
+
+
+def _content_identity(content: Any) -> Optional[str]:
+    """Stable content key for replay duplicate detection."""
+    if content is None or content == "":
+        return None
+    if isinstance(content, (list, dict)):
+        try:
+            return json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return str(content)
+    return str(content)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -74,6 +183,8 @@ CREATE TABLE IF NOT EXISTS messages (
     session_id TEXT NOT NULL REFERENCES sessions(id),
     role TEXT NOT NULL,
     content TEXT,
+    content_format TEXT,
+    content_payload TEXT,
     tool_call_id TEXT,
     tool_calls TEXT,
     tool_name TEXT,
@@ -366,6 +477,18 @@ class SessionDB:
                 except sqlite3.OperationalError:
                     pass  # Column already exists
                 cursor.execute("UPDATE schema_version SET version = 9")
+            if current_version < 10:
+                # v10: mark content values that were JSON-serialized by Hermes
+                # and keep replay payloads out of the FTS-indexed content column.
+                # Without an explicit marker, literal user text that looks like
+                # JSON could be mistaken for structured message content on replay.
+                for col_name in ("content_format", "content_payload"):
+                    try:
+                        safe = col_name.replace('"', '""')
+                        cursor.execute(f'ALTER TABLE messages ADD COLUMN "{safe}" TEXT')
+                    except sqlite3.OperationalError:
+                        pass  # Column already exists
+                cursor.execute("UPDATE schema_version SET version = 10")
 
         # Unique title index — always ensure it exists (safe to run after migrations
         # since the title column is guaranteed to exist at this point)
@@ -967,7 +1090,7 @@ class SessionDB:
         self,
         session_id: str,
         role: str,
-        content: str = None,
+        content: Any = None,
         tool_name: str = None,
         tool_calls: Any = None,
         tool_call_id: str = None,
@@ -986,6 +1109,7 @@ class SessionDB:
         if role is 'tool' or tool_calls is present).
         """
         # Serialize structured fields to JSON before entering the write txn
+        content_text, content_format, content_payload = _serialize_message_content(content)
         reasoning_details_json = (
             json.dumps(reasoning_details)
             if reasoning_details else None
@@ -1007,15 +1131,17 @@ class SessionDB:
 
         def _do(conn):
             cursor = conn.execute(
-                """INSERT INTO messages (session_id, role, content, tool_call_id,
-                   tool_calls, tool_name, timestamp, token_count, finish_reason,
-                   reasoning, reasoning_content, reasoning_details, codex_reasoning_items,
-                   codex_message_items)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO messages (session_id, role, content, content_format,
+                   content_payload, tool_call_id, tool_calls, tool_name, timestamp,
+                   token_count, finish_reason, reasoning, reasoning_content,
+                   reasoning_details, codex_reasoning_items, codex_message_items)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
-                    content,
+                    content_text,
+                    content_format,
+                    content_payload,
                     tool_call_id,
                     tool_calls_json,
                     tool_name,
@@ -1058,6 +1184,13 @@ class SessionDB:
         result = []
         for row in rows:
             msg = dict(row)
+            content_format = msg.pop("content_format", None)
+            content_payload = msg.pop("content_payload", None)
+            msg["content"] = _deserialize_message_content(
+                msg.get("content"),
+                content_format,
+                content_payload,
+            )
             if msg.get("tool_calls"):
                 try:
                     msg["tool_calls"] = json.loads(msg["tool_calls"])
@@ -1146,7 +1279,7 @@ class SessionDB:
         with self._lock:
             placeholders = ",".join("?" for _ in session_ids)
             rows = self._conn.execute(
-                "SELECT role, content, tool_call_id, tool_calls, tool_name, "
+                "SELECT role, content, content_format, content_payload, tool_call_id, tool_calls, tool_name, "
                 "reasoning, reasoning_content, reasoning_details, codex_reasoning_items, "
                 "codex_message_items "
                 f"FROM messages WHERE session_id IN ({placeholders}) ORDER BY timestamp, id",
@@ -1155,7 +1288,14 @@ class SessionDB:
 
         messages = []
         for row in rows:
-            msg = {"role": row["role"], "content": row["content"]}
+            msg = {
+                "role": row["role"],
+                "content": _deserialize_message_content(
+                    row["content"],
+                    row["content_format"],
+                    row["content_payload"],
+                ),
+            }
             if row["tool_call_id"]:
                 msg["tool_call_id"] = row["tool_call_id"]
             if row["tool_name"]:
@@ -1223,11 +1363,11 @@ class SessionDB:
     def _is_duplicate_replayed_user_message(messages: List[Dict[str, Any]], msg: Dict[str, Any]) -> bool:
         if msg.get("role") != "user":
             return False
-        content = msg.get("content")
-        if not isinstance(content, str) or not content:
+        content_key = _content_identity(msg.get("content"))
+        if not content_key:
             return False
         for prev in reversed(messages):
-            if prev.get("role") == "user" and prev.get("content") == content:
+            if prev.get("role") == "user" and _content_identity(prev.get("content")) == content_key:
                 return True
             if prev.get("role") == "assistant" and (prev.get("content") or prev.get("tool_calls")):
                 return False
@@ -1792,4 +1932,3 @@ class SessionDB:
             result["error"] = str(exc)
 
         return result
-

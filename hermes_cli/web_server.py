@@ -1916,6 +1916,50 @@ async def cancel_oauth_session(session_id: str, request: Request):
 # ---------------------------------------------------------------------------
 
 
+def _dashboard_message_content(content: Any) -> Optional[str]:
+    """Convert stored structured content into the dashboard's string contract."""
+    if content is None:
+        return None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            text = _dashboard_content_part_text(part)
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return _dashboard_content_part_text(content) or json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _dashboard_content_part_text(part: Any) -> str:
+    if isinstance(part, str):
+        return part
+    if not isinstance(part, dict):
+        return str(part) if part is not None else ""
+
+    ptype = str(part.get("type") or "").strip().lower()
+    if ptype in {"text", "input_text", "output_text"}:
+        return str(part.get("text") or "")
+
+    if ptype in {"image_url", "input_image"}:
+        image_ref = part.get("image_url") or part.get("url") or part.get("image")
+        if isinstance(image_ref, dict):
+            image_ref = image_ref.get("url") or image_ref.get("uri") or ""
+        image_url = str(image_ref or "").strip()
+        if image_url.lower().startswith("data:"):
+            return "[image attachment]"
+        return f"[image: {image_url}]" if image_url else "[image attachment]"
+
+    if ptype in {"input_audio", "audio"}:
+        return "[audio attachment]"
+
+    fallback = part.get("text") or part.get("content")
+    return str(fallback) if fallback is not None else ""
+
+
 @app.get("/api/sessions/{session_id}")
 async def get_session_detail(session_id: str):
     from hermes_state import SessionDB
@@ -1938,7 +1982,11 @@ async def get_session_messages(session_id: str):
         sid = db.resolve_session_id(session_id)
         if not sid:
             raise HTTPException(status_code=404, detail="Session not found")
-        messages = db.get_messages(sid)
+        messages = []
+        for msg in db.get_messages(sid):
+            item = dict(msg)
+            item["content"] = _dashboard_message_content(item.get("content"))
+            messages.append(item)
         return {"session_id": sid, "messages": messages}
     finally:
         db.close()

@@ -1489,7 +1489,7 @@ def _history_to_messages(history: list[dict]) -> list[dict]:
                     except (json.JSONDecodeError, TypeError):
                         args = {}
                     tool_call_args[tc_id] = (fn["name"], args)
-            if not (m.get("content") or "").strip():
+            if not _history_content_text(m.get("content")).strip():
                 continue
         if role == "tool":
             tc_id = m.get("tool_call_id", "")
@@ -1500,11 +1500,56 @@ def _history_to_messages(history: list[dict]) -> list[dict]:
                 {"role": "tool", "name": name, "context": _tool_ctx(name, args)}
             )
             continue
-        if not (m.get("content") or "").strip():
+        text = _history_content_text(m.get("content"))
+        if not text.strip():
             continue
-        messages.append({"role": role, "text": m.get("content") or ""})
+        messages.append({"role": role, "text": text})
 
     return messages
+
+
+def _history_content_text(content) -> str:
+    """Convert stored content parts into a TUI display string."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        rendered: list[str] = []
+        for part in content:
+            text = _history_content_part_text(part)
+            if text:
+                rendered.append(text)
+        return "\n".join(rendered)
+    if isinstance(content, dict):
+        return _history_content_part_text(content) or json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _history_content_part_text(part) -> str:
+    if isinstance(part, str):
+        return part
+    if not isinstance(part, dict):
+        return str(part) if part is not None else ""
+
+    ptype = str(part.get("type") or "").strip().lower()
+    if ptype in {"text", "input_text", "output_text"}:
+        return str(part.get("text") or "")
+
+    if ptype in {"image_url", "input_image"}:
+        image_ref = part.get("image_url") or part.get("url") or part.get("image")
+        if isinstance(image_ref, dict):
+            image_ref = image_ref.get("url") or image_ref.get("uri") or ""
+        image_url = str(image_ref or "").strip()
+        if image_url.lower().startswith("data:"):
+            return "[image attachment]"
+        return f"[image: {image_url}]" if image_url else "[image attachment]"
+
+    if ptype in {"input_audio", "audio"}:
+        return "[audio attachment]"
+
+    fallback = part.get("text") or part.get("content")
+    return str(fallback) if fallback is not None else ""
 
 
 # ── Methods: session ─────────────────────────────────────────────────
