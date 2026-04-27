@@ -110,6 +110,23 @@ class TestFormatConversation:
         assert "web_search" in result
         assert "terminal" in result
 
+    def test_structured_content_redacts_inline_image_payloads(self):
+        msgs = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "look"},
+                    {"type": "image_url", "image_url": {"url": "DATA:image/png;base64,abc"}},
+                    {"type": "input_image", "image_url": "https://example.com/p.png"},
+                ],
+            },
+        ]
+
+        result = _format_conversation(msgs)
+
+        assert "[USER]: look\n[image attachment]\n[image: https://example.com/p.png]" in result
+        assert "DATA:image/png;base64,abc" not in result
+
     def test_empty_messages(self):
         result = _format_conversation([])
         assert result == ""
