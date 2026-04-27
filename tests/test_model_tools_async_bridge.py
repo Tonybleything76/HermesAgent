@@ -14,7 +14,7 @@ import asyncio
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -129,7 +129,6 @@ class TestRunAsyncWorkerThread:
     def test_parallel_workers_get_separate_loops(self):
         """Different worker threads must get their own loops to avoid
         contention (the original reason for the worker-thread branch)."""
-        import time
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from model_tools import _run_async
 
@@ -181,7 +180,7 @@ class TestRunAsyncWorkerThread:
 
 
 class TestRunAsyncWithRunningLoop:
-    """When a loop is already running, _run_async falls back to a thread."""
+    """When a loop is already running, _run_async uses the bridge loop."""
 
     @pytest.mark.asyncio
     async def test_run_async_from_async_context(self):
@@ -192,27 +191,19 @@ class TestRunAsyncWithRunningLoop:
         async def _simple():
             return 42
 
-        result = await asyncio.get_event_loop().run_in_executor(
-            None, _run_async, _simple()
-        )
+        result = _run_async(_simple())
         assert result == 42
 
     @pytest.mark.asyncio
     async def test_timeout_uses_nonblocking_executor_shutdown(self, monkeypatch):
-        """A timeout in the running-loop branch must not wait for the worker.
-
-        ThreadPoolExecutor's context manager performs shutdown(wait=True).
-        If _run_async relies on that path after future.result(timeout=...)
-        times out, the timeout does not bound wall-clock time because the
-        caller still waits for the stuck coroutine's thread to finish.
-        """
+        """A timeout in the running-loop branch should still be bounded."""
         import concurrent.futures
+        import model_tools
         from model_tools import _run_async
 
         events = {
             "cancelled": False,
             "result_timeout": None,
-            "shutdown_calls": [],
         }
 
         class TimeoutFuture:
@@ -224,40 +215,98 @@ class TestRunAsyncWithRunningLoop:
                 events["cancelled"] = True
                 return True
 
-        class FakeExecutor:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                self.shutdown(wait=True)
-                return False
-
-            def submit(self, fn, *args, **kwargs):
-                if args and hasattr(args[0], "close"):
-                    args[0].close()
-                return TimeoutFuture()
-
-            def shutdown(self, wait=True, cancel_futures=False):
-                events["shutdown_calls"].append((wait, cancel_futures))
-
         async def _never_finishes():
             await asyncio.sleep(999)
 
-        monkeypatch.setattr(
-            concurrent.futures,
-            "ThreadPoolExecutor",
-            FakeExecutor,
-        )
+        dummy_loop = object()
+
+        def fake_run_coroutine_threadsafe(coro, loop):
+            assert loop is dummy_loop
+            coro.close()
+            return TimeoutFuture()
+
+        monkeypatch.setattr(model_tools, "_get_async_bridge_loop", lambda: dummy_loop)
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", fake_run_coroutine_threadsafe)
 
         with pytest.raises(concurrent.futures.TimeoutError):
             _run_async(_never_finishes())
 
         assert events["result_timeout"] == 300
         assert events["cancelled"] is True
-        assert events["shutdown_calls"] == [(False, True)]
+
+    @pytest.mark.asyncio
+    async def test_async_context_reuses_persistent_bridge_loop(self):
+        """Direct calls from an already-running loop should reuse one bridge loop."""
+        from model_tools import _run_async
+
+        loop1 = _run_async(_get_current_loop())
+        loop2 = _run_async(_get_current_loop())
+
+        assert loop1 is loop2, (
+            "_run_async() created a new bridge loop for the second async-context "
+            "call — cached async clients will accumulate across gateway turns"
+        )
+        assert not loop1.is_closed(), (
+            "The async-context bridge loop was closed after returning — cached "
+            "async clients become orphaned and leak descriptors in gateway mode"
+        )
+
+    def test_bridge_loop_startup_failure_closes_and_resets(self, monkeypatch):
+        """A failed bridge-thread startup should not publish a dead loop."""
+        import model_tools
+
+        class NeverReadyEvent:
+            def set(self):
+                pass
+
+            def wait(self, timeout=None):
+                return False
+
+        class NeverStartedThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return False
+
+        created_loops = []
+        original_new_event_loop = asyncio.new_event_loop
+
+        def fake_new_event_loop():
+            loop = original_new_event_loop()
+            created_loops.append(loop)
+            return loop
+
+        monkeypatch.setattr(model_tools, "_async_bridge_loop", None)
+        monkeypatch.setattr(model_tools, "_async_bridge_thread", None)
+        monkeypatch.setattr(threading, "Event", NeverReadyEvent)
+        monkeypatch.setattr(threading, "Thread", NeverStartedThread)
+        monkeypatch.setattr(asyncio, "new_event_loop", fake_new_event_loop)
+
+        with pytest.raises(RuntimeError, match="async bridge loop"):
+            model_tools._get_async_bridge_loop()
+
+        assert model_tools._async_bridge_loop is None
+        assert model_tools._async_bridge_thread is None
+        assert created_loops and created_loops[0].is_closed()
+
+    def test_shutdown_async_bridge_loop_stops_thread_and_closes_loop(self):
+        """The process cleanup path should stop and close the bridge loop."""
+        import model_tools
+
+        loop = model_tools._get_async_bridge_loop()
+        thread = model_tools._async_bridge_thread
+        assert thread is not None and thread.is_alive()
+
+        model_tools.shutdown_async_bridge_loop()
+
+        assert model_tools._async_bridge_loop is None
+        assert model_tools._async_bridge_thread is None
+        assert loop.is_closed()
+        assert not thread.is_alive()
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +328,7 @@ class TestVisionDispatchLoopSafety:
     def test_vision_dispatch_keeps_loop_alive(self, tmp_path):
         """After dispatching vision_analyze via the registry, the event
         loop must remain open so cached async clients don't crash on GC."""
-        from model_tools import _run_async, _get_tool_loop
+        from model_tools import _get_tool_loop
         from tools.registry import registry
 
         fake_response = _mock_vision_response()
