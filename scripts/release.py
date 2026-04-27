@@ -86,6 +86,9 @@ AUTHOR_MAP = {
     "bloodcarter@gmail.com": "bloodcarter",
     "scott@scotttrinh.com": "scotttrinh",
     "kagura-agent.ai@gmail.com": "kagura-agent",
+    "kagura.agent.ai@gmail.com": "kagura-agent",
+
+>>>>>>> 77195f95c (chore: add kagura.agent.ai email to AUTHOR_MAP)
     # contributors (from noreply pattern)
     "david.vv@icloud.com": "davidvv",
     "wangqiang@wangqiangdeMac-mini.local": "xiaoqiang243",
