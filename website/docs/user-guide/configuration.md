@@ -902,6 +902,22 @@ You can also change the reasoning effort at runtime with the `/reasoning` comman
 /reasoning hide      # Hide model thinking
 ```
 
+## Direct OpenAI API Service Tier
+
+Hermes has two service-tier settings with different purposes:
+
+```yaml
+agent:
+  service_tier: ""          # /fast-style provider priority mode
+  api_service_tier: standard # standard | flex for direct api.openai.com routes
+```
+
+`agent.service_tier` powers the existing `/fast` behavior for supported provider-specific priority paths. `agent.api_service_tier` is separate and only affects direct OpenAI API routes where `model.base_url` is `https://api.openai.com/v1`.
+
+Set `agent.api_service_tier: flex` to send `service_tier: "flex"` on direct OpenAI Responses API requests. Leave it as `standard` to omit the request parameter and use OpenAI's default processing tier.
+
+This setting does not affect ChatGPT Codex OAuth routes such as `https://chatgpt.com/backend-api/codex`.
+
 ## Tool-Use Enforcement
 
 Some models occasionally describe intended actions as text instead of making tool calls ("I would run the tests..." instead of actually calling the terminal). Tool-use enforcement injects system prompt guidance that steers the model back to actually calling tools.

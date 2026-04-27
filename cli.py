@@ -238,6 +238,22 @@ def _parse_service_tier_config(raw: str) -> str | None:
     return None
 
 
+def _parse_api_service_tier_config(raw: str) -> str | None:
+    """Parse direct OpenAI API service tier.
+
+    This is intentionally separate from ``agent.service_tier`` / ``/fast``.
+    Flex Processing is an OpenAI API cost/latency tier, while Hermes fast mode
+    targets provider-specific priority/fast behavior.
+    """
+    value = str(raw or "").strip().lower()
+    if not value or value in {"standard", "normal", "default", "auto", "off", "none"}:
+        return None
+    if value == "flex":
+        return "flex"
+    logger.warning("Unknown api_service_tier '%s', using standard", raw)
+    return None
+
+
 
 def _get_chrome_debug_candidates(system: str) -> list[str]:
     """Return likely browser executables for local CDP auto-launch."""
@@ -362,6 +378,7 @@ def load_cli_config() -> Dict[str, Any]:
             "prefill_messages_file": "",
             "reasoning_effort": "",
             "service_tier": "",
+            "api_service_tier": "standard",
             "personalities": {
                 "helpful": "You are a helpful, friendly AI assistant.",
                 "concise": "You are a concise assistant. Keep responses brief and to the point.",
@@ -2028,6 +2045,9 @@ class HermesCLI:
         self.service_tier = _parse_service_tier_config(
             CLI_CONFIG["agent"].get("service_tier", "")
         )
+        self.api_service_tier = _parse_api_service_tier_config(
+            CLI_CONFIG["agent"].get("api_service_tier", "")
+        )
         
         # OpenRouter provider routing preferences
         pr = CLI_CONFIG.get("provider_routing", {}) or {}
@@ -3287,6 +3307,14 @@ class HermesCLI:
                 tuple(runtime["args"]),
             ),
         }
+
+        api_service_tier = getattr(self, "api_service_tier", None)
+        if base_url_host_matches(runtime.get("base_url") or "", "api.openai.com"):
+            if api_service_tier == "flex":
+                route["request_overrides"] = {"service_tier": "flex"}
+            else:
+                route["request_overrides"] = None
+            return route
 
         service_tier = getattr(self, "service_tier", None)
         if not service_tier:

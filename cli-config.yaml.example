@@ -524,6 +524,11 @@ agent:
   # primaries (default 3). The OpenAI SDK does its own low-level retries
   # underneath this wrapper — this is the Hermes-level loop.
   # api_max_retries: 3
+
+  # Direct OpenAI API service tier for api.openai.com routes.
+  # Options: standard (omit service_tier), flex (send service_tier="flex").
+  # Separate from service_tier / /fast provider-priority behavior.
+  api_service_tier: standard
   
   # Enable verbose logging
   verbose: false
