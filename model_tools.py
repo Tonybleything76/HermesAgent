@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 # =============================================================================
-# Async Bridging  (single source of truth -- used by registry.dispatch too)
+# Async Bridging  (used by registry.dispatch for is_async=True tools)
 # =============================================================================
 
 _tool_loop = None          # persistent loop for the main (CLI) thread
@@ -207,9 +207,11 @@ def _run_async(coro):
     thread's shared loop AND the "Event loop is closed" errors caused by
     asyncio.run()'s create-and-destroy lifecycle.
 
-    This is the single source of truth for sync->async bridging in tool
-    handlers. The RL paths (agent_loop.py, tool_context.py) also provide
-    outer thread-pool wrapping as defense-in-depth, but each handler is
+    This bridge is used by registry.dispatch for handlers registered with
+    is_async=True. Some sync tool modules keep local bridges when they expose
+    synchronous handlers around async internals. The RL paths (agent_loop.py,
+    tool_context.py) also provide outer thread-pool wrapping as
+    defense-in-depth, but each registry-dispatched async handler is
     self-protecting via this function.
     """
     try:
