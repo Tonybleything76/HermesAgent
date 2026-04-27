@@ -89,6 +89,61 @@ def _run_bridge_loop(loop: asyncio.AbstractEventLoop, ready: threading.Event) ->
     loop.run_forever()
 
 
+async def _shutdown_bridge_loop_tasks() -> None:
+    """Cancel pending bridge-loop tasks before the loop is stopped."""
+    current = asyncio.current_task()
+    pending = [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and not task.done()
+    ]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    await asyncio.get_running_loop().shutdown_asyncgens()
+
+
+def shutdown_async_bridge_loop(timeout: float = 5.0) -> None:
+    """Stop and close the dedicated async-context bridge loop, if it exists."""
+    global _async_bridge_loop, _async_bridge_thread
+
+    with _async_bridge_lock:
+        loop = _async_bridge_loop
+        thread = _async_bridge_thread
+        _async_bridge_loop = None
+        _async_bridge_thread = None
+
+    if loop is None or loop.is_closed():
+        return
+
+    if thread is not None and thread is threading.current_thread():
+        logger.debug("Skipping synchronous async bridge shutdown from bridge thread")
+        loop.call_soon(loop.stop)
+        return
+
+    if thread is not None and thread.is_alive():
+        try:
+            future = asyncio.run_coroutine_threadsafe(_shutdown_bridge_loop_tasks(), loop)
+            future.result(timeout=timeout)
+        except Exception as exc:
+            logger.debug("Async bridge task cleanup failed: %s", exc)
+        try:
+            loop.call_soon_threadsafe(loop.stop)
+        except RuntimeError as exc:
+            logger.debug("Async bridge stop failed: %s", exc)
+        thread.join(timeout=timeout)
+
+    if thread is not None and thread.is_alive():
+        logger.warning("Async bridge loop thread did not stop within %.1fs", timeout)
+        return
+
+    try:
+        loop.close()
+    except RuntimeError as exc:
+        logger.debug("Async bridge loop close failed: %s", exc)
+
+
 def _get_async_bridge_loop():
     """Return a persistent loop for callers already inside a running loop.
 
@@ -118,7 +173,19 @@ def _get_async_bridge_loop():
             name="model-tools-async-bridge",
         )
         thread.start()
-        ready.wait(timeout=5)
+        ready_started = ready.wait(timeout=5)
+        if not ready_started or not thread.is_alive():
+            if thread.is_alive():
+                try:
+                    loop.call_soon_threadsafe(loop.stop)
+                except RuntimeError:
+                    pass
+                thread.join(timeout=1)
+            if not thread.is_alive() and not loop.is_closed():
+                loop.close()
+            _async_bridge_loop = None
+            _async_bridge_thread = None
+            raise RuntimeError("Failed to start model_tools async bridge loop")
         _async_bridge_loop = loop
         _async_bridge_thread = thread
         return loop
