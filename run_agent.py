@@ -1009,6 +1009,15 @@ class AIAgent:
             # AWS Bedrock — auto-detect from provider name or base URL
             # (bedrock-runtime.<region>.amazonaws.com).
             self.api_mode = "bedrock_converse"
+        elif self.provider in ("copilot", "github-copilot"):
+            # Copilot Claude models use /v1/messages for full 1M context.
+            # GPT models stay on chat_completions (set by default below).
+            try:
+                from hermes_cli.models import copilot_model_api_mode
+                _resolved = copilot_model_api_mode(self.model)
+                self.api_mode = _resolved if _resolved in {"anthropic_messages", "codex_responses"} else "chat_completions"
+            except Exception:
+                self.api_mode = "chat_completions"
         else:
             self.api_mode = "chat_completions"
 
@@ -1901,6 +1910,7 @@ class AIAgent:
                 api_key=getattr(self, "api_key", ""),
                 config_context_length=_config_context_length,
                 provider=self.provider,
+                api_mode=getattr(self, "api_mode", ""),
                 custom_providers=_custom_providers,
             )
             self.context_compressor.update_model(
@@ -2113,6 +2123,15 @@ class AIAgent:
         # ── Determine api_mode if not provided ──
         if not api_mode:
             api_mode = determine_api_mode(new_provider, base_url)
+            # Copilot Claude models should use Anthropic Messages API for full 1M context
+            if new_provider in ("copilot", "github-copilot") and api_mode == "chat_completions":
+                try:
+                    from hermes_cli.models import copilot_model_api_mode
+                    _resolved = copilot_model_api_mode(new_model)
+                    if _resolved in {"anthropic_messages", "codex_responses"}:
+                        api_mode = _resolved
+                except Exception:
+                    pass
 
         # Defense-in-depth: ensure OpenCode base_url doesn't carry a trailing
         # /v1 into the anthropic_messages client, which would cause the SDK to
@@ -2208,6 +2227,7 @@ class AIAgent:
                 api_key=self.api_key,
                 provider=self.provider,
                 config_context_length=getattr(self, "_config_context_length", None),
+                api_mode=self.api_mode,
                 custom_providers=_sm_custom_providers,
             )
             self.context_compressor.update_model(
@@ -2440,14 +2460,22 @@ class AIAgent:
                 "compression",
                 main_runtime=self._current_main_runtime(),
             )
-            # Best-effort aux provider label for the warning message. The
-            # configured provider may be "auto", in which case we fall back
-            # to the client's base_url hostname so the user can still tell
-            # where the compression model is actually being called.
+            # Resolve the auxiliary provider/api mode once.  The PR needs
+            # these values for context-length lookup on OpenAI-compatible
+            # Claude routes; upstream also uses the provider as a best-effort
+            # label for the user-facing warning below.
             try:
-                _aux_cfg_provider, _, _, _, _ = _resolve_task_provider_model("compression")
+                (
+                    aux_provider,
+                    _,
+                    _,
+                    _,
+                    aux_api_mode,
+                ) = _resolve_task_provider_model("compression")
             except Exception:
-                _aux_cfg_provider = ""
+                aux_provider = ""
+                aux_api_mode = ""
+            _aux_cfg_provider = aux_provider
             if client is None or not aux_model:
                 msg = (
                     "⚠ No auxiliary LLM provider configured — context "
@@ -2470,7 +2498,8 @@ class AIAgent:
                 base_url=aux_base_url,
                 api_key=aux_api_key,
                 config_context_length=getattr(self, "_aux_compression_context_length_config", None),
-                provider=getattr(self, "provider", ""),
+                provider=aux_provider,
+                api_mode=aux_api_mode,
             )
 
             # Hard floor: the auxiliary compression model must have at least
@@ -7087,6 +7116,15 @@ class AIAgent:
                 and base_url_host_matches(fb_base_url, "amazonaws.com")
             ):
                 fb_api_mode = "bedrock_converse"
+            elif fb_provider in ("copilot", "github-copilot"):
+                # Copilot Claude models use /v1/messages for full 1M context
+                try:
+                    from hermes_cli.models import copilot_model_api_mode
+                    _resolved = copilot_model_api_mode(fb_model)
+                    if _resolved in {"anthropic_messages", "codex_responses"}:
+                        fb_api_mode = _resolved
+                except Exception:
+                    pass
 
             old_model = self.model
             self.model = fb_model
@@ -7165,6 +7203,7 @@ class AIAgent:
                     self.model, base_url=self.base_url,
                     api_key=self.api_key, provider=self.provider,
                     config_context_length=getattr(self, "_config_context_length", None),
+                    api_mode=self.api_mode,
                 )
                 self.context_compressor.update_model(
                     model=self.model,
