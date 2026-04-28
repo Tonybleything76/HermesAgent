@@ -5,6 +5,7 @@ Without resolve_runtime_provider(), bare-slug models in config
 provider/base_url/api_key empty in AIAgent, causing HTTP 404.
 """
 
+import os
 import types
 from unittest.mock import MagicMock, patch
 
@@ -29,6 +30,14 @@ def test_make_agent_passes_resolved_provider():
     }
 
     with (
+        patch.dict(
+            os.environ,
+            {
+                "HERMES_MODEL": "",
+                "HERMES_INFERENCE_MODEL": "",
+                "HERMES_TUI_PROVIDER": "",
+            },
+        ),
         patch("tui_gateway.server._load_cfg", return_value=fake_cfg),
         patch("tui_gateway.server._get_db", return_value=MagicMock()),
         patch("tui_gateway.server._load_tool_progress_mode", return_value="compact"),
