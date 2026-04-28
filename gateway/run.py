@@ -10002,13 +10002,32 @@ class GatewayRunner:
         except Exception:
             pass
 
-        # Tool progress mode — resolved per-platform with env var fallback
-        _resolved_tp = resolve_display_setting(user_config, platform_key, "tool_progress")
-        progress_mode = (
-            _resolved_tp
-            or os.getenv("HERMES_TOOL_PROGRESS_MODE")
-            or "all"
-        )
+        # Tool progress mode — explicit user config wins, but the legacy env
+        # override should still beat built-in platform defaults (e.g. Slack's
+        # quiet-by-default "off") so tests/operators can force progress on.
+        def _has_explicit_tool_progress_setting(config: dict, platform: str) -> bool:
+            display = config.get("display") or {}
+            if not isinstance(display, dict):
+                return False
+
+            platforms = display.get("platforms") or {}
+            if isinstance(platforms, dict):
+                platform_display = platforms.get(platform)
+                if isinstance(platform_display, dict) and platform_display.get("tool_progress") is not None:
+                    return True
+
+            legacy_overrides = display.get("tool_progress_overrides")
+            if isinstance(legacy_overrides, dict) and legacy_overrides.get(platform) is not None:
+                return True
+
+            return display.get("tool_progress") is not None
+
+        _env_tp = (os.getenv("HERMES_TOOL_PROGRESS_MODE") or "").strip().lower()
+        if _env_tp and not _has_explicit_tool_progress_setting(user_config, platform_key):
+            progress_mode = _env_tp
+        else:
+            _resolved_tp = resolve_display_setting(user_config, platform_key, "tool_progress")
+            progress_mode = _resolved_tp or _env_tp or "all"
         # Disable tool progress for webhooks - they don't support message editing,
         # so each progress line would be sent as a separate message.
         from gateway.config import Platform
