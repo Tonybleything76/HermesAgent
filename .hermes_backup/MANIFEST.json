@@ -1,0 +1,9 @@
+{
+  "backup_timestamp": "2026-04-28T09:01:04.845379",
+  "includes": [
+    "memories",
+    "skills",
+    "cron",
+    "databases"
+  ]
+}
