@@ -299,10 +299,18 @@ def run_doctor(args):
                 pass
             try:
                 from hermes_cli.config import get_compatible_custom_providers as _compatible_custom_providers
-                from hermes_cli.providers import resolve_provider_full as _resolve_provider_full
+                from hermes_cli.providers import (
+                    ALIASES as _PROVIDER_ALIASES,
+                    HERMES_OVERLAYS as _HERMES_OVERLAYS,
+                    normalize_provider as _normalize_provider,
+                    resolve_provider_full as _resolve_provider_full,
+                )
             except Exception:
                 _compatible_custom_providers = None
                 _resolve_provider_full = None
+                _normalize_provider = None
+                _HERMES_OVERLAYS = {}
+                _PROVIDER_ALIASES = {}
 
             custom_providers = []
             if _compatible_custom_providers is not None:
@@ -331,7 +339,30 @@ def run_doctor(args):
                 canonical_provider = provider_def.id if provider_def is not None else None
 
             if provider and provider != "auto":
-                if canonical_provider is None or (known_providers and canonical_provider not in known_providers):
+                # The two registries — PROVIDER_REGISTRY (auth.py) and HERMES_OVERLAYS
+                # (providers.py) — sometimes disagree on the canonical id for the same
+                # provider. PROVIDER_REGISTRY uses 'opencode-zen' while ALIASES rewrites
+                # to 'opencode'; ditto 'ai-gateway'/'vercel', 'kilocode'/'kilo',
+                # 'kimi-coding'/'kimi-for-coding', 'copilot'/'github-copilot'. Bedrock
+                # has the inverse shape — registered in PROVIDER_REGISTRY but absent
+                # from HERMES_OVERLAYS, so resolve_provider_full returns None. Local
+                # endpoints add another wrinkle: aliases like 'lmstudio'/'vllm'/
+                # 'llamacpp' map to virtual canonicals ('lmstudio'/'local') that live
+                # only in ALIASES.values(), not in either registry. Accept the
+                # provider if any of {raw input, alias-normalised form, resolved
+                # canonical id} lands in PROVIDER_REGISTRY ∪ HERMES_OVERLAYS ∪
+                # ALIASES.values(); only flag when none do.
+                candidate_ids = {provider}
+                if _normalize_provider is not None:
+                    candidate_ids.add(_normalize_provider(provider))
+                if canonical_provider:
+                    candidate_ids.add(canonical_provider)
+                acceptable_ids = (
+                    known_providers
+                    | set(_HERMES_OVERLAYS.keys())
+                    | set(_PROVIDER_ALIASES.values())
+                )
+                if known_providers and not (candidate_ids & acceptable_ids):
                     known_list = ", ".join(sorted(known_providers)) if known_providers else "(unavailable)"
                     check_fail(
                         f"model.provider '{provider_raw}' is not a recognised provider",
