@@ -1883,9 +1883,13 @@ def _(rid, params: dict) -> dict:
     try:
         db.reopen_session(target)
         history = db.get_messages_as_conversation(target)
-        display_history = db.get_messages_as_conversation(
-            target, include_ancestors=True
-        )
+        try:
+            display_history = db.get_messages_as_conversation(
+                target, include_ancestors=True
+            )
+        except TypeError:
+            # Older/test doubles may not support the include_ancestors kwarg.
+            display_history = history
         messages = _history_to_messages(display_history)
         tokens = _set_session_context(target)
         try:

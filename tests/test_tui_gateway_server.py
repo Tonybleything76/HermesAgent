@@ -2347,7 +2347,7 @@ def test_session_create_close_race_does_not_orphan_worker(monkeypatch):
     )
     monkeypatch.setattr(_approval, "load_permanent_allowlist", lambda: None)
 
-    # Start: session.create spawns _build thread, returns synchronously
+    # Start: session.create schedules the deferred _build thread, returns synchronously
     resp = server.handle_request(
         {
             "id": "1",
@@ -2357,6 +2357,13 @@ def test_session_create_close_race_does_not_orphan_worker(monkeypatch):
     )
     assert resp.get("result"), f"got error: {resp.get('error')}"
     sid = resp["result"]["session_id"]
+
+    # The current server defers agent construction by a short timer so the UI can
+    # paint immediately. Wait for the timer to enter _slow_make_agent, then close
+    # while the build thread is still blocked.
+    import time
+
+    time.sleep(0.1)
 
     # Build thread is blocked in _slow_make_agent.  Close the session
     # NOW — this pops _sessions[sid] before _build can install the
