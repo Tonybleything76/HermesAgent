@@ -1554,21 +1554,33 @@ def convert_messages_to_anthropic(
 
         if _is_kimi:
             # Kimi's /coding endpoint enables thinking server-side and
-            # requires unsigned thinking blocks on replayed assistant
-            # tool-call messages.  Strip signed Anthropic blocks (Kimi
-            # can't validate signatures) but preserve the unsigned ones
-            # we synthesised from reasoning_content above.
+            # requires thinking blocks on replayed assistant tool-call
+            # messages.  Strip Anthropic-signed blocks (Kimi can't
+            # validate Anthropic signatures) and clean any Anthropic-
+            # specific fields (signature, data) from preserved blocks.
+            #
+            # The SDK's ThinkingBlock requires ``signature`` as a
+            # mandatory field — even Kimi's own responses round-trip
+            # through the SDK with ``signature: ""``.  Sending that
+            # empty string back to Kimi causes intermittent HTTP 400
+            # because Kimi interprets it as an invalid signature.
+            # Emit only ``{type, thinking}`` — the minimal shape Kimi
+            # expects for unsigned thinking blocks.
             new_content = []
             for b in m["content"]:
                 if not isinstance(b, dict) or b.get("type") not in _THINKING_TYPES:
                     new_content.append(b)
                     continue
-                if b.get("signature") or b.get("data"):
-                    # Anthropic-signed block — Kimi can't validate, strip
+                sig = b.get("signature")
+                data = b.get("data")
+                if (isinstance(sig, str) and sig) or data:
+                    # Anthropic-signed block with a real signature —
+                    # Kimi can't validate, strip entirely.
                     continue
-                # Unsigned thinking (synthesised from reasoning_content) —
-                # keep it: Kimi needs it for message-history validation.
-                new_content.append(b)
+                # Preserve as a clean unsigned block: strip signature/
+                # data keys so Kimi doesn't attempt validation.
+                thinking_text = b.get("thinking", "")
+                new_content.append({"type": b["type"], "thinking": thinking_text})
             m["content"] = new_content or [{"type": "text", "text": "(empty)"}]
         elif _is_third_party or idx != last_assistant_idx:
             # Third-party endpoint: strip ALL thinking blocks from every
