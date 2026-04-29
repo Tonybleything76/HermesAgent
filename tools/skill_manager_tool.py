@@ -40,7 +40,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from hermes_constants import get_hermes_home, display_hermes_home
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 from utils import atomic_replace
 from hermes_cli.config import cfg_get
@@ -101,7 +101,7 @@ def _security_scan_skill(skill_dir: Path) -> Optional[str]:
 import yaml
 
 
-# All skills live in ~/.hermes/skills/ (single source of truth)
+# Default global skills directory. Project-local roots are discovered dynamically.
 HERMES_HOME = get_hermes_home()
 SKILLS_DIR = HERMES_HOME / "skills"
 
@@ -109,16 +109,36 @@ MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 
 
-def _is_local_skill(skill_path: Path) -> bool:
-    """Check if a skill path is within the local SKILLS_DIR.
+def _writable_skill_roots() -> List[Path]:
+    """Return writable skill roots: global plus current project-local roots."""
+    from agent.skill_utils import get_project_skills_base_dir, get_project_skills_dirs
 
-    Skills found in external_dirs are read-only from the agent's perspective.
+    roots = [SKILLS_DIR, get_project_skills_base_dir(), *get_project_skills_dirs()]
+    result: List[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        resolved = root.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        result.append(resolved)
+    return result
+
+
+def _is_local_skill(skill_path: Path) -> bool:
+    """Check if a skill path is within a writable skill root.
+
+    Configured external_dirs remain read-only.  The global skills directory and
+    the current project's .hermes/skills directory are writable.
     """
-    try:
-        skill_path.resolve().relative_to(SKILLS_DIR.resolve())
-        return True
-    except ValueError:
-        return False
+    resolved = skill_path.resolve()
+    for root in _writable_skill_roots():
+        try:
+            resolved.relative_to(root)
+            return True
+        except ValueError:
+            continue
+    return False
 MAX_SKILL_CONTENT_CHARS = 100_000   # ~36k tokens at 2.75 chars/token
 MAX_SKILL_FILE_BYTES = 1_048_576    # 1 MiB per supporting file
 
@@ -226,11 +246,20 @@ def _validate_content_size(content: str, label: str = "SKILL.md") -> Optional[st
     return None
 
 
-def _resolve_skill_dir(name: str, category: str = None) -> Path:
-    """Build the directory path for a new skill, optionally under a category."""
+def _resolve_skill_dir(name: str, category: str = None, scope: str = "global") -> Path:
+    """Build the directory path for a new skill under the requested scope."""
+    if scope == "global":
+        root = SKILLS_DIR
+    elif scope == "project":
+        from agent.skill_utils import get_project_skills_base_dir
+        root = get_project_skills_base_dir()
+        if root == SKILLS_DIR.resolve():
+            root = SKILLS_DIR
+    else:
+        raise ValueError("scope must be 'global' or 'project'")
     if category:
-        return SKILLS_DIR / category / name
-    return SKILLS_DIR / name
+        return root / category / name
+    return root / name
 
 
 def _find_skill(name: str) -> Optional[Dict[str, Any]]:
@@ -326,7 +355,7 @@ def _atomic_write_text(file_path: Path, content: str, encoding: str = "utf-8") -
 # Core actions
 # =============================================================================
 
-def _create_skill(name: str, content: str, category: str = None) -> Dict[str, Any]:
+def _create_skill(name: str, content: str, category: str = None, scope: str = "global") -> Dict[str, Any]:
     """Create a new user skill with SKILL.md content."""
     # Validate name
     err = _validate_name(name)
@@ -336,6 +365,9 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
     err = _validate_category(category)
     if err:
         return {"success": False, "error": err}
+
+    if scope not in {"global", "project"}:
+        return {"success": False, "error": "scope must be 'global' or 'project'."}
 
     # Validate content
     err = _validate_frontmatter(content)
@@ -355,7 +387,7 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
         }
 
     # Create the skill directory
-    skill_dir = _resolve_skill_dir(name, category)
+    skill_dir = _resolve_skill_dir(name, category, scope)
     skill_dir.mkdir(parents=True, exist_ok=True)
 
     # Write SKILL.md atomically
@@ -371,8 +403,9 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
     result = {
         "success": True,
         "message": f"Skill '{name}' created.",
-        "path": str(skill_dir.relative_to(SKILLS_DIR)),
+        "path": str(skill_dir),
         "skill_md": str(skill_md),
+        "scope": scope,
     }
     if category:
         result["category"] = category
@@ -528,9 +561,10 @@ def _delete_skill(name: str) -> Dict[str, Any]:
     skill_dir = existing["path"]
     shutil.rmtree(skill_dir)
 
-    # Clean up empty category directories (don't remove SKILLS_DIR itself)
+    # Clean up empty category directories (don't remove a writable skill root itself)
     parent = skill_dir.parent
-    if parent != SKILLS_DIR and parent.exists() and not any(parent.iterdir()):
+    writable_roots = set(_writable_skill_roots())
+    if parent.resolve() not in writable_roots and parent.exists() and not any(parent.iterdir()):
         parent.rmdir()
 
     return {
@@ -654,6 +688,7 @@ def skill_manage(
     old_string: str = None,
     new_string: str = None,
     replace_all: bool = False,
+    scope: str = "global",
 ) -> str:
     """
     Manage user-created skills. Dispatches to the appropriate action handler.
@@ -663,7 +698,7 @@ def skill_manage(
     if action == "create":
         if not content:
             return tool_error("content is required for 'create'. Provide the full SKILL.md text (frontmatter + body).", success=False)
-        result = _create_skill(name, content, category)
+        result = _create_skill(name, content, category, scope)
 
     elif action == "edit":
         if not content:
@@ -725,7 +760,7 @@ SKILL_MANAGE_SCHEMA = {
     "description": (
         "Manage skills (create, update, delete). Skills are your procedural "
         "memory — reusable approaches for recurring task types. "
-        f"New skills go to {display_hermes_home()}/skills/; existing skills can be modified wherever they live.\n\n"
+        f"New skills go to {display_hermes_home()}/skills/ by default; pass scope='project' to create under the current project's .hermes/skills/. Existing global and current project-local skills can be modified; configured external_dirs remain read-only.\n\n"
         "Actions: create (full SKILL.md + optional category), "
         "patch (old_string/new_string — preferred for fixes), "
         "edit (full SKILL.md rewrite — major overhauls only), "
@@ -791,6 +826,15 @@ SKILL_MANAGE_SCHEMA = {
                     "Only used with 'create'."
                 )
             },
+            "scope": {
+                "type": "string",
+                "enum": ["global", "project"],
+                "description": (
+                    "Where to create a new skill. 'global' (default) writes to "
+                    f"{display_hermes_home()}/skills/. 'project' writes to the current "
+                    "project's .hermes/skills/ directory. Only used with 'create'."
+                )
+            },
             "file_path": {
                 "type": "string",
                 "description": (
@@ -826,6 +870,7 @@ registry.register(
         file_content=args.get("file_content"),
         old_string=args.get("old_string"),
         new_string=args.get("new_string"),
-        replace_all=args.get("replace_all", False)),
+        replace_all=args.get("replace_all", False),
+        scope=args.get("scope", "global")),
     emoji="📝",
 )
