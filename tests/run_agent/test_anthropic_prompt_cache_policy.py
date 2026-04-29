@@ -90,13 +90,15 @@ class TestThirdPartyAnthropicGateway:
         assert native is True, "Third-party Anthropic gateway uses native cache_control layout"
 
     def test_third_party_without_claude_name_does_not_cache(self):
-        # A provider exposing e.g. GLM via anthropic_messages transport — we
-        # don't know whether it supports cache_control, so stay conservative.
+        # A generic Anthropic-protocol gateway whose host is not in the
+        # ``anthropic_cache``-capable registry must stay conservative —
+        # sending cache_control to a gateway that silently strips it is
+        # harmless, but a gateway that errors on unknown keys would 400.
         agent = _make_agent(
             provider="custom",
-            base_url="https://api.minimax.io/anthropic",
+            base_url="https://example-glm.invalid/anthropic",
             api_mode="anthropic_messages",
-            model="minimax-m2.7",
+            model="glm-5",
         )
         assert agent._anthropic_prompt_cache_policy() == (False, False)
 
@@ -230,3 +232,159 @@ class TestExplicitOverrides:
             model="anthropic/claude-sonnet-4.6",
         )
         assert (should, native) == (True, False)
+
+
+# ── #17332: capability-registry-driven cache decisions ────────────────
+
+class TestCapabilityRegistryAnthropicCache:
+    """Provider-registry / hostname-driven enablement (#17332).
+
+    The legacy gate enabled caching on third-party Anthropic-protocol
+    gateways only for Claude-named models, which silently disabled
+    caching for providers that serve their own non-Claude families
+    (MiniMax M2.x). The capability registry replaces brand-name guessing
+    with an explicit ``ProviderConfig.extra['anthropic_cache']`` flag
+    plus a hostname allowlist, with a user-facing
+    ``agent.anthropic_cache_hosts`` config opt-in for unlisted
+    endpoints.
+    """
+
+    def test_minimax_built_in_provider_caches_with_native_layout(self):
+        agent = _make_agent(
+            provider="minimax",
+            base_url="https://api.minimax.io/anthropic",
+            api_mode="anthropic_messages",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_minimax_cn_built_in_provider_caches_with_native_layout(self):
+        agent = _make_agent(
+            provider="minimax-cn",
+            base_url="https://api.minimaxi.com/anthropic",
+            api_mode="anthropic_messages",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_custom_provider_pointing_at_minimax_host_caches(self):
+        # Operator configured ``provider: custom`` with MiniMax's URL —
+        # registry-declared host triggers caching even though the
+        # provider id is generic.
+        agent = _make_agent(
+            provider="custom",
+            base_url="https://api.minimax.io/anthropic",
+            api_mode="anthropic_messages",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_custom_provider_pointing_at_minimax_cn_host_caches(self):
+        agent = _make_agent(
+            provider="custom",
+            base_url="https://api.minimaxi.com/anthropic",
+            api_mode="anthropic_messages",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_user_configured_host_opts_in_unknown_gateway(self):
+        # An operator running a private gateway can opt-in via
+        # ``agent.anthropic_cache_hosts`` without an upstream patch.
+        agent = _make_agent(
+            provider="custom",
+            base_url="https://my-internal.gateway.local/anthropic",
+            api_mode="anthropic_messages",
+            model="our-internal-llm",
+        )
+        agent._anthropic_cache_user_hosts_cached = (
+            "my-internal.gateway.local",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_user_config_normalizes_case_and_whitespace(self):
+        agent = _make_agent(
+            provider="custom",
+            base_url="https://Custom.Example.LOCAL/anthropic",
+            api_mode="anthropic_messages",
+            model="x",
+        )
+        # Helper normalizes; the read in __init__ also normalizes — pin both.
+        agent._anthropic_cache_user_hosts_cached = ("custom.example.local",)
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+    def test_capability_branch_requires_anthropic_messages_transport(self):
+        # MiniMax host but on chat_completions (OpenAI wire) — must NOT
+        # send cache_control or strict OpenAI-wire providers will 400.
+        agent = _make_agent(
+            provider="minimax",
+            base_url="https://api.minimax.io/anthropic",
+            api_mode="chat_completions",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (False, False)
+
+    def test_unlisted_anthropic_protocol_gateway_stays_off(self):
+        agent = _make_agent(
+            provider="custom",
+            base_url="https://example-private.invalid/anthropic",
+            api_mode="anthropic_messages",
+            model="some-internal-llm",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (False, False)
+
+    def test_provider_id_lookup_is_case_insensitive(self):
+        agent = _make_agent(
+            provider="MiniMax",  # capitalized
+            base_url="https://api.minimax.io/anthropic",
+            api_mode="anthropic_messages",
+            model="MiniMax-M2.7",
+        )
+        assert agent._anthropic_prompt_cache_policy() == (True, True)
+
+
+class TestCapabilityHelperUnit:
+    """Direct tests for the helper module."""
+
+    def test_minimax_provider_id_returns_true(self):
+        from agent.anthropic_cache_capability import (
+            provider_supports_anthropic_cache,
+        )
+        assert provider_supports_anthropic_cache("minimax", None) is True
+
+    def test_unknown_provider_returns_false(self):
+        from agent.anthropic_cache_capability import (
+            provider_supports_anthropic_cache,
+        )
+        assert provider_supports_anthropic_cache("openai", None) is False
+
+    def test_host_lookup_without_provider(self):
+        from agent.anthropic_cache_capability import (
+            provider_supports_anthropic_cache,
+        )
+        assert (
+            provider_supports_anthropic_cache(
+                None, "https://api.minimax.io/anthropic"
+            )
+            is True
+        )
+
+    def test_user_configured_host_added(self):
+        from agent.anthropic_cache_capability import (
+            provider_supports_anthropic_cache,
+        )
+        assert (
+            provider_supports_anthropic_cache(
+                "custom",
+                "https://opted-in.example/anthropic",
+                user_configured_hosts=("opted-in.example",),
+            )
+            is True
+        )
+
+    def test_empty_inputs_return_false(self):
+        from agent.anthropic_cache_capability import (
+            provider_supports_anthropic_cache,
+        )
+        assert provider_supports_anthropic_cache(None, None) is False
+        assert provider_supports_anthropic_cache("", "") is False
