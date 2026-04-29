@@ -123,6 +123,17 @@ class TestRestorePrimaryRuntime:
         assert agent._fallback_activated is False
         assert agent._restore_primary_runtime() is False
 
+    def test_resets_exhausted_fallback_index_without_active_fallback(self):
+        """Failed activation must not permanently exhaust fallback for later turns."""
+        agent = _make_agent(
+            fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"},
+        )
+        agent._fallback_index = len(agent._fallback_chain)
+        agent._fallback_activated = False
+
+        assert agent._restore_primary_runtime() is False
+        assert agent._fallback_index == 0
+
     def test_restores_model_and_provider(self):
         agent = _make_agent(
             fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"},

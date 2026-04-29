@@ -7537,6 +7537,13 @@ class AIAgent:
         ``gateway/run.py``), so this restoration IS needed there too.
         """
         if not self._fallback_activated:
+            # A failed fallback activation can consume the chain index without
+            # setting _fallback_activated.  Since _restore_primary_runtime() is
+            # called at the start of every turn, reset the index here so a
+            # later turn can still try the configured fallbacks instead of
+            # being permanently stuck at the exhausted end of the chain.
+            if getattr(self, "_fallback_index", 0):
+                self._fallback_index = 0
             return False
 
         if getattr(self, "_rate_limited_until", 0) > time.monotonic():
