@@ -65,7 +65,7 @@ class TestCoerceNumber:
         assert _coerce_number("1e5") == 100000
 
     def test_inf_stays_string_for_integer_only(self):
-        """Infinity should not be converted to int."""
+        """Infinity/NaN are not JSON-serializable; keep original string token."""
         result = _coerce_number("inf")
         assert result == "inf"
 

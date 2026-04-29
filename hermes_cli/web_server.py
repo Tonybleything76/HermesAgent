@@ -344,7 +344,8 @@ _CATEGORY_MERGE: Dict[str, str] = {
     "human_delay": "display",
     "dashboard": "display",
     "code_execution": "agent",
-    "prompt_caching": "agent",
+    "prompt_caching": "agent",  # only cache_ttl; avoid lone single-field "prompt_caching" tab
+    "telegram": "agent",  # singleton platform section; avoid one-field category tab
 }
 
 # Display order for tabs — unlisted categories sort alphabetically after these.
