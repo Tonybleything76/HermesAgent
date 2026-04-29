@@ -345,6 +345,7 @@ _CATEGORY_MERGE: Dict[str, str] = {
     "dashboard": "display",
     "code_execution": "agent",
     "prompt_caching": "agent",
+    "telegram": "display",
 }
 
 # Display order for tabs — unlisted categories sort alphabetically after these.
@@ -2454,6 +2455,8 @@ async def pty_ws(ws: WebSocket) -> None:
             if chunk is None:  # EOF
                 return
             if not chunk:  # no data this tick; yield control and retry
+                if not bridge.is_alive():
+                    return
                 await asyncio.sleep(0)
                 continue
             try:
