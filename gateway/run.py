@@ -6608,6 +6608,30 @@ class GatewayRunner:
         platform_name = source.platform.value if source.platform else "unknown"
         chat_id = source.chat_id
         chat_name = source.chat_name or chat_id
+        reroute_note = None
+
+        # In Discord text-channel threads, the stable home destination should be the
+        # parent channel rather than the specific thread. Forum/media posts keep
+        # their own thread ID because deliveries without metadata.thread_id target
+        # chat_id directly, and those parents are not normal send destinations.
+        if platform_name == "discord" and getattr(source, "chat_type", None) == "thread":
+            raw = getattr(event, "raw_message", None)
+            channel = getattr(raw, "channel", None)
+            parent = getattr(channel, "parent", None)
+            parent_id = getattr(parent, "id", None) or getattr(channel, "parent_id", None)
+            is_post_parent = self._discord_parent_is_forum_or_media(parent)
+            if parent is not None and parent_id is not None and not is_post_parent:
+                chat_id = str(parent_id)
+                parent_name = getattr(parent, "name", None)
+                guild = getattr(parent, "guild", None) or getattr(channel, "guild", None)
+                guild_name = getattr(guild, "name", None)
+                if parent_name and guild_name:
+                    chat_name = f"{guild_name} / #{parent_name}"
+                elif parent_name:
+                    chat_name = parent_name
+                else:
+                    chat_name = chat_id
+                reroute_note = "Using the parent channel for stable Discord home delivery; explicit thread deliveries still use thread metadata."
         
         env_key = f"{platform_name.upper()}_HOME_CHANNEL"
         
@@ -6618,11 +6642,45 @@ class GatewayRunner:
         except Exception as e:
             return f"Failed to save home channel: {e}"
         
-        return (
+        response = (
             f"✅ Home channel set to **{chat_name}** (ID: {chat_id}).\n"
             f"Cron jobs and cross-platform messages will be delivered here."
         )
+        if reroute_note:
+            response += f"\n{reroute_note}"
+        return response
     
+    @staticmethod
+    def _discord_parent_is_forum_or_media(parent: Any) -> bool:
+        """Return True for Discord forum/media parent channels.
+
+        Prefer discord.py's ChannelType enum when available. The lightweight
+        name/class fallbacks keep tests and older adapter objects working
+        without hard-coding Discord's numeric channel type values.
+        """
+        if parent is None:
+            return False
+        parent_type = getattr(parent, "type", None)
+        try:
+            import discord  # type: ignore
+
+            channel_type = getattr(discord, "ChannelType", None)
+            for expected in (
+                getattr(channel_type, "forum", None),
+                getattr(channel_type, "media", None),
+            ):
+                if expected is not None and parent_type == expected:
+                    return True
+        except Exception:
+            pass
+
+        parent_type_name = getattr(parent_type, "name", None)
+        if parent_type_name in {"forum", "media"}:
+            return True
+
+        parent_class_name = getattr(parent.__class__, "__name__", "")
+        return parent_class_name in {"ForumChannel", "MediaChannel"}
+
     @staticmethod
     def _get_guild_id(event: MessageEvent) -> Optional[int]:
         """Extract Discord guild_id from the raw message object."""
