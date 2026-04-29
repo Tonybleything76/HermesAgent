@@ -1516,6 +1516,7 @@ def _background_agent_kwargs(agent, task_id: str) -> dict:
         "platform": "tui",
         "session_db": _get_db(),
         "fallback_model": getattr(agent, "_fallback_model", None),
+        "default_headers": getattr(agent, "_default_headers", None),
     }
 
 
@@ -1555,6 +1556,8 @@ def _make_agent(sid: str, key: str, session_id: str | None = None):
         requested=requested_provider,
         target_model=model or None,
     )
+    # Resolve provider-level default_headers (e.g. custom_provider.headers)
+    _default_headers = runtime.get("default_headers")
     return AIAgent(
         model=model,
         provider=runtime.get("provider"),
@@ -1573,6 +1576,7 @@ def _make_agent(sid: str, key: str, session_id: str | None = None):
         session_id=session_id or key,
         session_db=_get_db(),
         ephemeral_system_prompt=system_prompt or None,
+        default_headers=_default_headers,
         **_agent_cbs(sid),
     )
 

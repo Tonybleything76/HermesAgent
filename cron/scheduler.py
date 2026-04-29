@@ -1013,6 +1013,7 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
             enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
             disabled_toolsets=["cronjob", "messaging", "clarify"],
             quiet_mode=True,
+            default_headers=runtime.get("default_headers"),
             # When a workdir is configured, inject AGENTS.md / CLAUDE.md /
             # .cursorrules from that directory; otherwise preserve the old
             # behaviour (don't inject SOUL.md/AGENTS.md from the scheduler cwd).
