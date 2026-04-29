@@ -5362,7 +5362,7 @@ def _warn_stale_dashboard_processes() -> None:
                 ["ps", "-A", "-o", "pid=,command="],
                 capture_output=True, text=True, timeout=10,
             )
-            if result.returncode == 0:
+            if result.returncode == 0 and getattr(result, "stdout", None) is not None:
                 for line in result.stdout.split("\n"):
                     stripped = line.strip()
                     if not stripped or "grep" in stripped:
