@@ -26,6 +26,7 @@ from pathlib import Path
 
 import fire
 import yaml
+from hermes_constants import get_hermes_home, OPENROUTER_BASE_URL
 
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 
