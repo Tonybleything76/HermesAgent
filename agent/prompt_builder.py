@@ -296,8 +296,13 @@ DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 
 PLATFORM_HINTS = {
     "whatsapp": (
-        "You are on a text messaging communication platform, WhatsApp. "
-        "Please do not use markdown as it does not render. "
+        "You are on WhatsApp. WhatsApp supports a markdown subset: format "
+        "lists with '- ' at the start of each item, use *single asterisks* "
+        "for bold, _single underscores_ for italic, ~single tildes~ for "
+        "strikethrough, single backticks for inline code, and triple "
+        "backticks for multi-line code blocks. Do not use **double "
+        "asterisks**, ## headers, or pipe tables because WhatsApp does not "
+        "render those as intended. Keep replies concise for mobile reading. "
         "You can send media files natively: to deliver a file to the user, "
         "include MEDIA:/absolute/path/to/file in your response. The file "
         "will be sent as a native WhatsApp attachment — images (.jpg, .png, "
