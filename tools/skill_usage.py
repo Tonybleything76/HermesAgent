@@ -22,11 +22,13 @@ Lifecycle states:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -178,6 +180,13 @@ def _empty_record() -> Dict[str, Any]:
         "state": STATE_ACTIVE,
         "pinned": False,
         "archived_at": None,
+        "negative_claim_confidence": None,
+        "negative_claim_ttl_days": None,
+        "negative_claim_last_revalidated_at": None,
+        "negative_claim_revalidation_due_at": None,
+        "negative_claim_summary": None,
+        "negative_claim_status": None,
+        "negative_claims": [],
     }
 
 
@@ -291,6 +300,193 @@ def bump_patch(skill_name: str) -> None:
     _mutate(skill_name, _apply)
 
 
+# ---------------------------------------------------------------------------
+# Negative / environment-dependent claim metadata
+# ---------------------------------------------------------------------------
+
+def _ensure_aware(dt: Optional[datetime]) -> datetime:
+    if dt is None:
+        return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts))
+    except (TypeError, ValueError):
+        return None
+    return _ensure_aware(dt)
+
+
+_NEGATIVE_COMMAND_PATTERNS = (
+    re.compile(r"(?:`([^`]+)`|\b([A-Za-z0-9_.+-]+)\b)\s+command\s+(?:is\s+)?unavailable[^.\n]*(?:[.])?", re.I),
+    re.compile(r"command\s+(?:`([^`]+)`|\b([A-Za-z0-9_.+-]+)\b)\s+(?:is\s+)?unavailable[^.\n]*(?:[.])?", re.I),
+    re.compile(r"(?:`([^`]+)`|\b([A-Za-z0-9_.+-]+)\b)\s+(?:is\s+)?not\s+(?:installed|available|found)[^.\n]*(?:[.])?", re.I),
+)
+
+
+def _claim_id(kind: str, subject: str, text: str) -> str:
+    basis = f"{kind}\0{subject.lower()}\0{text.strip().lower()}"
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
+
+
+def extract_negative_claims_from_text(text: str) -> List[Dict[str, Any]]:
+    """Extract deterministic negative/environment-dependent claims from text.
+
+    This first-pass detector intentionally recognizes only high-confidence
+    command-availability claims. Unknown or ambiguous text is left for manual
+    review rather than guessed.
+    """
+    claims: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    source = text or ""
+    for pat in _NEGATIVE_COMMAND_PATTERNS:
+        for match in pat.finditer(source):
+            subject = next((g for g in match.groups() if g), "").strip()
+            if not subject or subject.lower() in {"the", "a", "an", "this", "that", "is"}:
+                continue
+            line_start = source.rfind("\n", 0, match.start()) + 1
+            line_end = source.find("\n", match.end())
+            if line_end == -1:
+                line_end = len(source)
+            claim_text = source[line_start:line_end].strip()
+            if claim_text.lower().startswith("note:"):
+                claim_text = claim_text.split(":", 1)[1].strip()
+            claim_text = claim_text.rstrip(".") + "." if claim_text else claim_text
+            cid = _claim_id("command_unavailable", subject, claim_text)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            claims.append({
+                "id": cid,
+                "kind": "command_unavailable",
+                "subject": subject,
+                "text": claim_text,
+            })
+    return claims
+
+
+def mark_negative_claim(
+    skill_name: str,
+    summary: str,
+    confidence: Optional[float] = None,
+    ttl_days: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> None:
+    """Record that a skill contains a negative / environment-dependent claim."""
+    when = _ensure_aware(now)
+    try:
+        ttl = int(ttl_days) if ttl_days is not None else None
+    except (TypeError, ValueError):
+        ttl = None
+    due = (when + timedelta(days=ttl)).isoformat() if ttl is not None else None
+    clean_summary = str(summary or "").strip() or None
+    extracted = extract_negative_claims_from_text(clean_summary or "")
+    if not extracted and clean_summary:
+        cid = _claim_id("other", "", clean_summary)
+        extracted = [{"id": cid, "kind": "other", "subject": "", "text": clean_summary}]
+
+    def _apply(rec: Dict[str, Any]) -> None:
+        rec["negative_claim_summary"] = clean_summary
+        rec["negative_claim_confidence"] = confidence
+        rec["negative_claim_ttl_days"] = ttl
+        rec["negative_claim_last_revalidated_at"] = None
+        rec["negative_claim_revalidation_due_at"] = due
+        rec["negative_claim_status"] = "active"
+        existing = rec.get("negative_claims") if isinstance(rec.get("negative_claims"), list) else []
+        by_id = {str(c.get("id")): c for c in existing if isinstance(c, dict) and c.get("id")}
+        for claim in extracted:
+            cid = str(claim.get("id") or "")
+            if not cid:
+                continue
+            by_id[cid] = {
+                **by_id.get(cid, {}),
+                **claim,
+                "confidence": confidence,
+                "ttl_days": ttl,
+                "status": "active",
+                "last_revalidated_at": None,
+                "next_revalidate_at": due,
+            }
+        rec["negative_claims"] = list(by_id.values())
+
+    _mutate(skill_name, _apply)
+
+
+def update_negative_claim_revalidation(
+    skill_name: str,
+    status: str,
+    confidence: Optional[float] = None,
+    summary: Optional[str] = None,
+    ttl_days: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> None:
+    """Update revalidation metadata after a negative claim has been checked."""
+    when = _ensure_aware(now)
+    valid_statuses = {"active", "refreshed", "disproven", "uncertain"}
+    next_status = status if status in valid_statuses else "uncertain"
+
+    def _apply(rec: Dict[str, Any]) -> None:
+        rec["negative_claim_status"] = next_status
+        rec["negative_claim_last_revalidated_at"] = when.isoformat()
+        if confidence is not None:
+            rec["negative_claim_confidence"] = confidence
+        if summary is not None:
+            rec["negative_claim_summary"] = str(summary).strip() or None
+        current_ttl = rec.get("negative_claim_ttl_days")
+        try:
+            ttl = int(ttl_days if ttl_days is not None else current_ttl)
+        except (TypeError, ValueError):
+            ttl = None
+        rec["negative_claim_ttl_days"] = ttl
+        rec["negative_claim_revalidation_due_at"] = (
+            (when + timedelta(days=ttl)).isoformat() if ttl is not None else None
+        )
+
+    _mutate(skill_name, _apply)
+
+
+def due_negative_claims(
+    now: Optional[datetime] = None,
+    limit: Optional[int] = None,
+    min_confidence: float = 0.0,
+) -> List[Dict[str, Any]]:
+    """Return negative claims whose TTL has expired and need revalidation."""
+    when = _ensure_aware(now)
+    rows: List[Dict[str, Any]] = []
+    for name, rec in load_usage().items():
+        if not isinstance(rec, dict):
+            continue
+        status = rec.get("negative_claim_status")
+        if status in (None, "disproven"):
+            continue
+        due = _parse_iso(rec.get("negative_claim_revalidation_due_at"))
+        if due is None or due > when:
+            continue
+        try:
+            confidence = float(rec.get("negative_claim_confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if confidence < min_confidence:
+            continue
+        base = _empty_record()
+        base.update(rec)
+        rows.append({"name": str(name), **base})
+
+    rows.sort(key=lambda row: (row.get("negative_claim_revalidation_due_at") or "", row["name"]))
+    if limit is not None:
+        try:
+            n = max(0, int(limit))
+            rows = rows[:n]
+        except (TypeError, ValueError):
+            pass
+    return rows
+
+
 def set_state(skill_name: str, state: str) -> None:
     """Set lifecycle state. No-op if *state* is invalid."""
     if state not in _VALID_STATES:
@@ -309,6 +505,21 @@ def set_pinned(skill_name: str, pinned: bool) -> None:
     def _apply(rec: Dict[str, Any]) -> None:
         rec["pinned"] = bool(pinned)
     _mutate(skill_name, _apply)
+
+
+def should_hide_from_prompt(skill_name: str) -> bool:
+    """Return True when *skill_name* should be omitted from prompt-time indexes.
+
+    Stale skills may be hidden from the default skills prompt when the curator
+    config enables that policy, but pinned skills remain visible so users can
+    protect rare-but-important workflows from recency-based deprioritization.
+    This helper is deliberately config-free; callers decide whether the policy
+    is enabled and use this only for the lifecycle-state check.
+    """
+    if not skill_name:
+        return False
+    rec = get_record(skill_name)
+    return rec.get("state") == STATE_STALE and not bool(rec.get("pinned"))
 
 
 def forget(skill_name: str) -> None:

@@ -77,6 +77,13 @@ def test_get_record_missing_returns_empty_record(skills_home):
     assert rec["state"] == "active"
     assert rec["pinned"] is False
     assert rec["archived_at"] is None
+    assert rec["negative_claim_confidence"] is None
+    assert rec["negative_claim_ttl_days"] is None
+    assert rec["negative_claim_last_revalidated_at"] is None
+    assert rec["negative_claim_revalidation_due_at"] is None
+    assert rec["negative_claim_summary"] is None
+    assert rec["negative_claim_status"] is None
+    assert rec["negative_claims"] == []
 
 
 def test_get_record_backfills_missing_keys(skills_home):
@@ -140,6 +147,117 @@ def test_bumps_do_not_corrupt_other_skills(skills_home):
 
 
 # ---------------------------------------------------------------------------
+# Negative / environment-dependent claim metadata
+# ---------------------------------------------------------------------------
+
+def test_extract_negative_claims_from_text_detects_command_claims(skills_home):
+    from tools.skill_usage import extract_negative_claims_from_text
+
+    claims = extract_negative_claims_from_text(
+        "If setup fails, note that `foo` command is unavailable on CI.\n"
+        "The browser tool works normally."
+    )
+
+    assert len(claims) == 1
+    assert claims[0]["kind"] == "command_unavailable"
+    assert claims[0]["subject"] == "foo"
+    assert "foo" in claims[0]["text"]
+    assert claims[0]["id"]
+
+
+def test_mark_negative_claim_stores_per_claim_list_without_duplicates(skills_home):
+    from datetime import datetime, timezone
+    from tools.skill_usage import get_record, mark_negative_claim
+
+    now = datetime(2026, 4, 29, 12, 0, tzinfo=timezone.utc)
+    mark_negative_claim("cmd-skill", "foo command unavailable", confidence=0.8, ttl_days=7, now=now)
+    mark_negative_claim("cmd-skill", "foo command unavailable", confidence=0.8, ttl_days=7, now=now)
+
+    rec = get_record("cmd-skill")
+    assert len(rec["negative_claims"]) == 1
+    claim = rec["negative_claims"][0]
+    assert claim["kind"] == "command_unavailable"
+    assert claim["status"] == "active"
+    assert claim["next_revalidate_at"] == "2026-05-06T12:00:00+00:00"
+
+
+def test_mark_negative_claim_records_summary_confidence_and_due_time(skills_home):
+    from datetime import datetime, timezone
+    from tools.skill_usage import mark_negative_claim, get_record
+
+    now = datetime(2026, 4, 29, 12, 0, tzinfo=timezone.utc)
+    mark_negative_claim(
+        "browser-skill",
+        summary="browser tools do not work in this environment",
+        confidence=0.8,
+        ttl_days=14,
+        now=now,
+    )
+
+    rec = get_record("browser-skill")
+    assert rec["negative_claim_summary"] == "browser tools do not work in this environment"
+    assert rec["negative_claim_confidence"] == 0.8
+    assert rec["negative_claim_ttl_days"] == 14
+    assert rec["negative_claim_status"] == "active"
+    assert rec["negative_claim_last_revalidated_at"] is None
+    assert rec["negative_claim_revalidation_due_at"] == "2026-05-13T12:00:00+00:00"
+
+
+def test_due_negative_claims_returns_only_due_active_claims(skills_home):
+    from datetime import datetime, timezone
+    from tools.skill_usage import (
+        due_negative_claims,
+        mark_negative_claim,
+        update_negative_claim_revalidation,
+    )
+
+    now = datetime(2026, 4, 29, 12, 0, tzinfo=timezone.utc)
+    mark_negative_claim("due", "command unavailable", ttl_days=1, now=now)
+    mark_negative_claim("future", "browser unavailable", ttl_days=10, now=now)
+    mark_negative_claim("disproven", "old false claim", ttl_days=1, now=now)
+    update_negative_claim_revalidation(
+        "disproven",
+        status="disproven",
+        now=now,
+    )
+
+    later = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
+    due = due_negative_claims(now=later)
+
+    assert [row["name"] for row in due] == ["due"]
+    assert due[0]["negative_claim_summary"] == "command unavailable"
+
+
+def test_update_negative_claim_revalidation_refreshes_status_and_next_due(skills_home):
+    from datetime import datetime, timezone
+    from tools.skill_usage import (
+        get_record,
+        mark_negative_claim,
+        update_negative_claim_revalidation,
+    )
+
+    start = datetime(2026, 4, 29, 12, 0, tzinfo=timezone.utc)
+    checked = datetime(2026, 5, 2, 9, 30, tzinfo=timezone.utc)
+    mark_negative_claim("cmd-skill", "foo command unavailable", ttl_days=7, now=start)
+    update_negative_claim_revalidation(
+        "cmd-skill",
+        status="refreshed",
+        confidence=0.6,
+        summary="foo command still unavailable",
+        ttl_days=30,
+        now=checked,
+    )
+
+    rec = get_record("cmd-skill")
+    assert rec["negative_claim_status"] == "refreshed"
+    assert rec["negative_claim_confidence"] == 0.6
+    assert rec["negative_claim_summary"] == "foo command still unavailable"
+    assert rec["negative_claim_ttl_days"] == 30
+    assert rec["negative_claim_last_revalidated_at"] == "2026-05-02T09:30:00+00:00"
+    assert rec["negative_claim_revalidation_due_at"] == "2026-06-01T09:30:00+00:00"
+
+
+# ---------------------------------------------------------------------------
 # State transitions
 # ---------------------------------------------------------------------------
 
@@ -179,6 +297,25 @@ def test_set_pinned(skills_home):
     assert get_record("x")["pinned"] is True
     set_pinned("x", False)
     assert get_record("x")["pinned"] is False
+
+
+def test_should_hide_from_prompt_only_for_unpinned_stale(skills_home):
+    from tools.skill_usage import (
+        set_pinned,
+        set_state,
+        should_hide_from_prompt,
+        STATE_ACTIVE,
+        STATE_STALE,
+    )
+
+    set_state("active", STATE_ACTIVE)
+    set_state("stale", STATE_STALE)
+    set_state("pinned-stale", STATE_STALE)
+    set_pinned("pinned-stale", True)
+
+    assert should_hide_from_prompt("active") is False
+    assert should_hide_from_prompt("stale") is True
+    assert should_hide_from_prompt("pinned-stale") is False
 
 
 def test_forget_removes_record(skills_home):
