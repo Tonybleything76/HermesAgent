@@ -1553,32 +1553,21 @@ def convert_messages_to_anthropic(
             continue
 
         if _is_kimi:
-            # Kimi's /coding endpoint enables thinking server-side and
-            # requires thinking blocks on replayed assistant tool-call
-            # messages.  Strip Anthropic-signed blocks (Kimi can't
-            # validate Anthropic signatures) and clean any Anthropic-
-            # specific fields (signature, data) from preserved blocks.
+            # Kimi's /coding endpoint returns thinking blocks with real
+            # signatures (non-empty strings) via the Anthropic SDK.
+            # When replayed, Kimi rejects those signatures with HTTP 400
+            # because they are opaque tokens it cannot re-validate.
             #
-            # The SDK's ThinkingBlock requires ``signature`` as a
-            # mandatory field — even Kimi's own responses round-trip
-            # through the SDK with ``signature: ""``.  Sending that
-            # empty string back to Kimi causes intermittent HTTP 400
-            # because Kimi interprets it as an invalid signature.
-            # Emit only ``{type, thinking}`` — the minimal shape Kimi
-            # expects for unsigned thinking blocks.
+            # Fix: keep every thinking block's *content* (Kimi requires
+            # thinking blocks on tool-call messages for history
+            # validation) but strip the ``signature`` and ``data``
+            # fields.  Emit only ``{type, thinking}`` — the minimal
+            # shape Kimi accepts for replayed thinking blocks.
             new_content = []
             for b in m["content"]:
                 if not isinstance(b, dict) or b.get("type") not in _THINKING_TYPES:
                     new_content.append(b)
                     continue
-                sig = b.get("signature")
-                data = b.get("data")
-                if (isinstance(sig, str) and sig) or data:
-                    # Anthropic-signed block with a real signature —
-                    # Kimi can't validate, strip entirely.
-                    continue
-                # Preserve as a clean unsigned block: strip signature/
-                # data keys so Kimi doesn't attempt validation.
                 thinking_text = b.get("thinking", "")
                 new_content.append({"type": b["type"], "thinking": thinking_text})
             m["content"] = new_content or [{"type": "text", "text": "(empty)"}]
