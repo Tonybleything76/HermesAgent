@@ -1557,12 +1557,12 @@ def convert_messages_to_anthropic(
             # signatures (non-empty strings) via the Anthropic SDK.
             # When replayed, Kimi rejects those signatures with HTTP 400
             # because they are opaque tokens it cannot re-validate.
+            # However Kimi *requires* thinking blocks on tool-call messages
+            # for history validation.
             #
-            # Fix: keep every thinking block's *content* (Kimi requires
-            # thinking blocks on tool-call messages for history
-            # validation) but strip the ``signature`` and ``data``
-            # fields.  Emit only ``{type, thinking}`` — the minimal
-            # shape Kimi accepts for replayed thinking blocks.
+            # Fix: keep every thinking block's *content* but strip the
+            # ``signature`` and ``data`` fields.  Emit only
+            # ``{type, thinking}`` — the minimal shape Kimi accepts.
             new_content = []
             for b in m["content"]:
                 if not isinstance(b, dict) or b.get("type") not in _THINKING_TYPES:
@@ -1573,7 +1573,8 @@ def convert_messages_to_anthropic(
             m["content"] = new_content or [{"type": "text", "text": "(empty)"}]
         elif _is_third_party or idx != last_assistant_idx:
             # Third-party endpoint: strip ALL thinking blocks from every
-            # assistant message — signatures are Anthropic-proprietary.
+            # assistant message — signatures are Anthropic-proprietary and
+            # some providers reject unrecognised content block types.
             # Direct Anthropic: strip from non-latest assistant messages only.
             stripped = [
                 b for b in m["content"]
