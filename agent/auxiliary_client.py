@@ -867,7 +867,7 @@ def _maybe_wrap_anthropic(
         return client_obj
     try:
         from agent.gemini_native_adapter import GeminiNativeClient
-        if isinstance(client_obj, GeminiNativeClient):
+        if isinstance(GeminiNativeClient, type) and isinstance(client_obj, GeminiNativeClient):
             return client_obj
     except ImportError:
         pass

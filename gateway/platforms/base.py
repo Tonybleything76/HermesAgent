@@ -1780,11 +1780,20 @@ class BasePlatformAdapter(ABC):
                 if stop_event is None:
                     await asyncio.sleep(interval)
                     continue
-                try:
-                    await asyncio.wait_for(stop_event.wait(), timeout=interval)
-                except asyncio.TimeoutError:
-                    continue
-                return
+                # Avoid wrapping Event.wait() in wait_for(): cancelling a
+                # parent message-processing task while this helper is inside
+                # wait_for(stop_event.wait()) can leave the inner Event.wait()
+                # task pending and stall shutdown.  Polling on sleep keeps
+                # cancellation immediate while still observing stop_event
+                # promptly enough for typing indicators.
+                deadline = asyncio.get_running_loop().time() + interval
+                while not stop_event.is_set():
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.25, remaining))
+                if stop_event.is_set():
+                    return
         except asyncio.CancelledError:
             pass  # Normal cancellation when handler completes
         finally:
@@ -2128,7 +2137,14 @@ class BasePlatformAdapter(ABC):
             self._expected_cancelled_tasks.add(task)
             task.cancel()
             try:
-                await task
+                await asyncio.wait_for(task, timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[%s] Timed out waiting for session %s cancellation; "
+                    "releasing adapter guard defensively",
+                    self.name,
+                    session_key,
+                )
             except asyncio.CancelledError:
                 pass
             except Exception:
@@ -2714,6 +2730,18 @@ class BasePlatformAdapter(ABC):
         Used during gateway shutdown/replacement so active sessions from the old
         process do not keep running after adapters are being torn down.
         """
+        # Wake typing/interrupt waiters before cancelling owner tasks.  A
+        # just-started processing task may have spawned _keep_typing() and then
+        # blocked in the message handler; if shutdown cancels it immediately,
+        # the cleanup path can otherwise wait on a typing task that has not had
+        # a chance to observe its stop event yet.
+        for guard in list(self._active_sessions.values()):
+            try:
+                guard.set()
+            except Exception:
+                pass
+        await asyncio.sleep(0)
+
         # Loop until no new tasks appear.  Without this, a message
         # arriving during the `await asyncio.gather` below would spawn
         # a fresh _process_message_background task (added to
