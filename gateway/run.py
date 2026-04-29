@@ -10050,11 +10050,14 @@ class GatewayRunner:
         except Exception:
             pass
 
-        # Tool progress mode — resolved per-platform with env var fallback
-        _resolved_tp = resolve_display_setting(user_config, platform_key, "tool_progress")
+        # Tool progress mode — explicit env override wins over built-in
+        # platform defaults so tests/debug sessions can force progress on even
+        # for quiet-by-default chat platforms such as Slack.
+        _env_tp = os.getenv("HERMES_TOOL_PROGRESS_MODE")
+        _resolved_tp = None if _env_tp else resolve_display_setting(user_config, platform_key, "tool_progress")
         progress_mode = (
-            _resolved_tp
-            or os.getenv("HERMES_TOOL_PROGRESS_MODE")
+            _env_tp
+            or _resolved_tp
             or "all"
         )
         # Disable tool progress for webhooks - they don't support message editing,
