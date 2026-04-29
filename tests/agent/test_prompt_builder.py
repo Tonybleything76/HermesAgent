@@ -807,6 +807,19 @@ class TestPromptBuilderConstants:
         # check that this test is calibrated correctly).
         assert "include MEDIA:" in PLATFORM_HINTS["telegram"]
 
+    def test_whatsapp_hint_uses_supported_markdown_subset(self):
+        hint = PLATFORM_HINTS["whatsapp"]
+        lowered = hint.lower()
+        assert "do not use markdown" not in lowered
+        assert "markdown subset" in lowered
+        assert "'- '" in hint
+        assert "*single asterisks*" in hint
+        assert "_single underscores_" in hint
+        assert "~single tildes~" in hint
+        assert "**double asterisks**" in hint
+        assert "pipe tables" in lowered
+        assert "include MEDIA:" in hint
+
     def test_platform_hints_mattermost(self):
         hint = PLATFORM_HINTS["mattermost"]
         assert "Mattermost" in hint
@@ -1086,6 +1099,5 @@ class TestOpenAIModelExecutionGuidance:
 # =========================================================================
 # Budget warning history stripping
 # =========================================================================
-
 
 
