@@ -442,3 +442,72 @@ def test_run_conversation_clears_warning_after_replay(mock_get_client, mock_ctx_
         agent._compression_warning = None
 
     assert len(callback_events) == 0
+
+
+# ── custom_providers auto-load when parameter is None ─────────────────
+
+
+def test_custom_providers_auto_loaded_when_none():
+    """When custom_providers is None (the default), get_model_context_length
+    should auto-load from global config and resolve the per-model context_length
+    instead of falling through to the hardcoded default."""
+    from agent.model_metadata import get_model_context_length
+
+    mock_cp = [
+        {
+            "name": "meituan",
+            "base_url": "https://api.longcat.chat/openai",
+            "api_key": "sk-test",
+            "models": {
+                "LongCat-2.0-Preview": {
+                    "context_length": 1_000_000,
+                },
+            },
+        },
+    ]
+
+    with patch("hermes_cli.config.get_compatible_custom_providers", return_value=mock_cp), \
+         patch("hermes_cli.config.get_custom_provider_context_length", return_value=1_000_000):
+        result = get_model_context_length(
+            "LongCat-2.0-Preview",
+            base_url="https://api.longcat.chat/openai",
+            api_key="sk-test",
+            custom_providers=None,
+        )
+
+    assert result == 1_000_000, f"Expected 1000000, got {result}"
+
+
+def test_custom_providers_auto_load_failure_falls_through():
+    """When auto-load raises an exception, get_model_context_length should
+    fall through gracefully (same behavior as before the fix)."""
+    from agent.model_metadata import get_model_context_length
+
+    with patch("hermes_cli.config.get_compatible_custom_providers", side_effect=RuntimeError("no config")):
+        result = get_model_context_length(
+            "LongCat-2.0-Preview",
+            base_url="https://api.longcat.chat/openai",
+            api_key="sk-test",
+            custom_providers=None,
+        )
+
+    # Falls through to the built-in default for LongCat-2.0-Preview (256K)
+    assert result == 256_000, f"Expected 256000 fallback, got {result}"
+
+
+def test_explicit_empty_custom_providers_skips_lookup():
+    """When custom_providers is explicitly an empty list, skip the lookup
+    entirely (no auto-load attempt)."""
+    from agent.model_metadata import get_model_context_length
+
+    with patch("hermes_cli.config.get_compatible_custom_providers") as mock_get_cp:
+        result = get_model_context_length(
+            "gpt-4o",
+            base_url="https://api.openai.com/v1",
+            api_key="sk-test",
+            custom_providers=[],  # explicitly empty
+        )
+
+    # get_compatible_custom_providers should NOT have been called
+    mock_get_cp.assert_not_called()
+    assert result == 128_000
