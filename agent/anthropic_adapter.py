@@ -1737,8 +1737,12 @@ def build_anthropic_kwargs(
     # silently hides reasoning text that Hermes surfaces in its CLI. We
     # request "summarized" so the reasoning blocks stay populated — matching
     # 4.6 behavior and preserving the activity-feed UX during long tool runs.
-    _is_kimi_coding = _is_kimi_coding_endpoint(base_url)
-    if reasoning_config and isinstance(reasoning_config, dict) and not _is_kimi_coding:
+    # NOTE: Previously skipped thinking for Kimi /coding endpoint due to
+    # tool-call reasoning_content validation issues (#13826).  Those issues
+    # have been resolved in convert_messages_to_anthropic — reasoning_content
+    # is now preserved as thinking blocks on assistant tool-call messages.
+    # Re-enable thinking so Reasoning box displays correctly.
+    if reasoning_config and isinstance(reasoning_config, dict):
         if reasoning_config.get("enabled") is not False and "haiku" not in model.lower():
             effort = str(reasoning_config.get("effort", "medium")).lower()
             budget = THINKING_BUDGET.get(effort, 8000)
