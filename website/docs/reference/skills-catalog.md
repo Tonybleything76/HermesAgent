@@ -57,6 +57,7 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 
 | Skill | Description | Path |
 |-------|-------------|------|
+| [`kubernetes-readonly`](/docs/user-guide/skills/bundled/devops/devops-kubernetes-readonly) | Read-only kubectl inspections (get, describe, explain, api-resources, version, cluster-info, top) via a JSON-in / JSON-out helper script with strict Pydantic validation. Requires kubectl on PATH. | `devops/kubernetes-readonly` |
 | [`webhook-subscriptions`](/docs/user-guide/skills/bundled/devops/devops-webhook-subscriptions) | Create and manage webhook subscriptions for event-driven agent activation, or for direct push notifications (zero LLM cost). Use when the user wants external services to trigger agent runs OR push notifications to chats. | `devops/webhook-subscriptions` |
 
 ## dogfood
